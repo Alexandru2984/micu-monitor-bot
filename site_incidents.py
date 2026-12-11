@@ -60,6 +60,20 @@ def legacy_number(path: Path) -> int:
     return int(value) if re.fullmatch(r"[1-9][0-9]{0,11}", value) else 0
 
 
+def legacy_markers(directory: Path, url: str, now: int) -> tuple[int, int]:
+    hashed = sha256(url.encode()).hexdigest()
+    slug = url.split("://", 1)[1].replace("/", "_").replace(":", "_")
+    alerts = (
+        legacy_number(directory / f"{hashed}.alert"),
+        legacy_number(directory / slug),
+    )
+    last_alert = max((value for value in alerts if value <= now), default=0)
+    tor_streak = legacy_number(directory / f"{hashed}.tor")
+    if not 1 <= tor_streak <= TOR_FAILURE_LIMIT:
+        tor_streak = legacy_number(directory / f".tor-failures-{slug}")
+    return last_alert, tor_streak if 1 <= tor_streak <= TOR_FAILURE_LIMIT else 0
+
+
 def update_incidents(
     db: sqlite3.Connection, snapshot: SiteSnapshot, *, legacy_dir: Path | None,
 ) -> set[int]:
@@ -80,18 +94,16 @@ def update_incidents(
         url, code = result.url, result.code
         incident = active.get(url)
         streak = streaks.get(url)
-        legacy_key = None
+        last_alert, legacy_streak = 0, 0
         if legacy_dir is not None and not result.healthy:
-            legacy_key = legacy_dir / sha256(url.encode()).hexdigest()
+            last_alert, legacy_streak = legacy_markers(legacy_dir, url, now)
 
         started_at = now
         if result.via_tor and code == "000":
-            failures = 1
+            failures = min(TOR_FAILURE_LIMIT, legacy_streak + 1)
             if streak is not None:
                 started_at = min(now, streak["started_at"])
                 failures = min(TOR_FAILURE_LIMIT, streak["failures"] + 1)
-            elif legacy_key is not None:
-                failures = min(TOR_FAILURE_LIMIT, legacy_number(legacy_key.with_suffix(".tor")) + 1)
             db.execute(
                 "INSERT OR REPLACE INTO tor_streaks (url, started_at, failures) VALUES (?, ?, ?)",
                 (url, started_at, failures),
@@ -115,14 +127,11 @@ def update_incidents(
             confirmed.add(incident["id"])
             continue
 
-        last_alert = legacy_number(legacy_key.with_suffix(".alert")) if legacy_key is not None else 0
-        if 0 < last_alert <= now:
+        if last_alert:
             started_at = min(started_at, last_alert)
-        else:
-            last_alert = None
         cursor = db.execute(
             "INSERT INTO incidents (url, started_at, failed_code, last_alert_at) VALUES (?, ?, ?, ?)",
-            (url, started_at, code, last_alert),
+            (url, started_at, code, last_alert or None),
         )
         confirmed.add(cursor.lastrowid)
 

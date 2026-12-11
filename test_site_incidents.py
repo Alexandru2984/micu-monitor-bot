@@ -79,6 +79,22 @@ class SiteIncidentTests(unittest.TestCase):
         reminder, = self.check(ALERT_COOLDOWN - 60, (SITE, "503"), (ONION, "000"))
         self.assertIn(SITE, reminder.message)
 
+    def test_imports_hostname_and_path_based_legacy_markers(self):
+        health_url = f"{SITE}/health/live"
+        alert = self.state / "example.com_health_live"
+        alert.write_text(f"{NOW - 120}\n")
+        streak = self.state / f".tor-failures-{'a' * 56}.onion"
+        streak.write_text("1\n")
+        self.assertEqual(self.check(0, (health_url, "503"), (ONION, "000")), [])
+        failure, = self.check(60, (health_url, "503"), (ONION, "000"))
+        self.assertIn(ONION, failure.message)
+        self.deliver(failure)
+
+        reminder, = self.check(ALERT_COOLDOWN - 120, (health_url, "503"), (ONION, "000"))
+        self.assertIn(health_url, reminder.message)
+        self.assertEqual(alert.read_text(), f"{NOW - 120}\n")
+        self.assertEqual(streak.read_text(), "1\n")
+
     def test_batches_pending_notifications_without_losing_them(self):
         results = [(f"https://site-{index}.example.com", "503") for index in range(25)]
         batch = self.check(0, *results)
