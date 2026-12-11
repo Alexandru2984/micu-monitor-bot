@@ -17,57 +17,21 @@ flock -n -E 75 9 || {
 }
 probe_sites
 
-now=$CHECKED_AT
-local_time=$(date -d "@$now" '+%Y-%m-%d %H:%M %Z')
-send_error=0
+exit_status=0
+incident_mode=${MONITOR_SNAPSHOT_MODE:-0600}
 if ! save_snapshot; then
     printf 'Could not save the website status snapshot.\n' >&2
-    send_error=1
+    exit_status=1
+    incident_mode=0600
 fi
-for index in "${!SITES[@]}"; do
-    site=${SITES[index]}
-    status=${STATUSES[index]}
-    key=$(printf '%s' "$site" | sha256sum)
-    alert_file="$STATE_DIR/${key%% *}.alert"
-    tor_file="$STATE_DIR/${key%% *}.tor"
 
-    if is_onion "$site" && [[ "$status" == 000 ]]; then
-        failures=0
-        if [[ -f "$tor_file" ]]; then
-            read -r failures < "$tor_file" || failures=0
-        fi
-        case "$failures" in
-            1|2) (( failures += 1 )) ;;
-            3) ;;
-            *) failures=1 ;;
-        esac
-        printf '%s\n' "$failures" > "$tor_file"
-        (( failures >= 3 )) || continue
-        printf -v message 'Tor probe failed\n%s\nNo HTTP response in three consecutive checks. Last attempt at %s.' "$site" "$local_time"
-    else
-        rm -f -- "$tor_file"
-        if is_healthy "$status"; then
-            rm -f -- "$alert_file"
-            continue
-        fi
-        if [[ "$status" == 000 ]]; then
-            printf -v message 'Site probe failed\n%s\nNo HTTP response at %s.' "$site" "$local_time"
-        else
-            printf -v message 'Site probe failed\n%s\nHTTP %s at %s.' "$site" "$status" "$local_time"
-        fi
+incidents="$SCRIPT_DIR/site_incidents.py"
+if ! write_snapshot | python3 "$incidents" observe "$STATE_DIR" "$incident_mode" > "$WORK_DIR/notifications"; then
+    exit 1
+fi
+while IFS=$'\t' read -r -d '' id kind timestamp message; do
+    if ! send_telegram "$message" || ! python3 "$incidents" delivered "$STATE_DIR" "$id" "$kind" "$timestamp"; then
+        exit_status=1
     fi
-
-    last=0
-    if [[ -f "$alert_file" ]]; then
-        read -r last < "$alert_file" || last=0
-    fi
-    if [[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] && (( now - last < 1800 )); then
-        continue
-    fi
-    if send_telegram "$message"; then
-        printf '%s\n' "$now" > "$alert_file"
-    else
-        send_error=1
-    fi
-done
-exit "$send_error"
+done < "$WORK_DIR/notifications"
+exit "$exit_status"

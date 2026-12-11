@@ -51,7 +51,8 @@ load_monitor() {
 is_onion() {
     local authority=${1#*://}
     authority=${authority%%[/?#]*}
-    [[ "${authority%%:*}" == *.onion ]]
+    authority=${authority%%:*}
+    [[ "${authority,,}" == *.onion ]]
 }
 
 is_healthy() {
@@ -89,20 +90,23 @@ probe_sites() {
     CHECKED_AT=$(date +%s)
 }
 
+write_snapshot() {
+    local index
+    printf 'v1\t%s\n' "$CHECKED_AT" || return 1
+    for index in "${!SITES[@]}"; do
+        printf '%s\t%s\n' "${STATUSES[index]}" "${SITES[index]}" || return 1
+    done
+}
+
 save_snapshot() (
-    local temporary index mode=${MONITOR_SNAPSHOT_MODE:-0600}
+    local temporary mode=${MONITOR_SNAPSHOT_MODE:-0600}
     if [[ "$mode" != 0600 && "$mode" != 0640 ]]; then
         printf 'MONITOR_SNAPSHOT_MODE must be 0600 or 0640.\n' >&2
         return 1
     fi
     temporary=$(mktemp -- "$STATE_DIR/.sites.tsv.XXXXXX") || return 1
     trap 'rm -f -- "$temporary"' EXIT
-    {
-        printf 'v1\t%s\n' "$CHECKED_AT" || return 1
-        for index in "${!SITES[@]}"; do
-            printf '%s\t%s\n' "${STATUSES[index]}" "${SITES[index]}" || return 1
-        done
-    } > "$temporary" || return 1
+    write_snapshot > "$temporary" || return 1
     chmod "$mode" -- "$temporary" || return 1
     mv -fT -- "$temporary" "$STATE_DIR/sites.tsv"
 )

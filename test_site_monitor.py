@@ -97,6 +97,19 @@ class SiteMonitorTests(unittest.TestCase):
         self.assertIn("HTTP 503", messages[0])
         self.assertEqual(self.run_monitor(direct="503")[1], [])
 
+    def test_recovery_retries_after_delivery_error(self):
+        self.assertIn("HTTP 503", self.run_monitor(direct="503")[1][0])
+        completed, messages = self.run_monitor(send_failure=True)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(messages, [])
+        completed, messages = self.run_monitor()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Site recovered after", messages[0])
+        self.assertIn(DIRECT, messages[0])
+        self.assertIn("HTTP 200", messages[0])
+        self.assertEqual(self.run_monitor()[1], [])
+
     def test_heartbeat_reports_distinct_sites_and_transport_failure(self):
         completed, messages = self.run_monitor("heartbeat.sh", tor="000")
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -143,6 +156,7 @@ class SiteMonitorTests(unittest.TestCase):
         completed, _ = self.run_monitor(snapshot_mode="0640")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(stat.S_IMODE(self.snapshot.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((self.snapshot.parent / "incidents.sqlite3").stat().st_mode), 0o640)
         previous = self.snapshot.read_text()
         completed, _ = self.run_monitor(snapshot_mode="0666")
         self.assertEqual(completed.returncode, 1, completed.stderr)

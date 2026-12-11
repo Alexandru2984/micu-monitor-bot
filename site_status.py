@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import BinaryIO
 
 
 SNAPSHOT_MAX_BYTES = 1024 * 1024
@@ -19,6 +20,11 @@ class SiteResult:
     def healthy(self) -> bool:
         return self.code.startswith(("2", "3")) or self.code in HEALTHY_CODES
 
+    @property
+    def via_tor(self) -> bool:
+        authority = re.split(r"[/#?]", self.url.split("://", 1)[1], maxsplit=1)[0]
+        return authority.split(":", 1)[0].lower().endswith(".onion")
+
 
 @dataclass(frozen=True)
 class SiteSnapshot:
@@ -28,7 +34,11 @@ class SiteSnapshot:
 
 def read_site_snapshot(path: Path) -> SiteSnapshot:
     with path.open("rb") as stream:
-        payload = stream.read(SNAPSHOT_MAX_BYTES + 1)
+        return parse_site_snapshot(stream)
+
+
+def parse_site_snapshot(stream: BinaryIO) -> SiteSnapshot:
+    payload = stream.read(SNAPSHOT_MAX_BYTES + 1)
     if len(payload) > SNAPSHOT_MAX_BYTES or not payload.endswith(b"\n"):
         raise ValueError("Invalid site snapshot size or ending")
 

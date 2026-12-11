@@ -31,7 +31,7 @@ Open the configured private Telegram chat and send `/start`. Run one polling ins
 
 ## Website checks
 
-The Bash scripts can send availability alerts and heartbeat reports to a Telegram chat. They run independently of the Python bot. They require Bash 5, curl, `flock`, and the usual Linux core utilities.
+The Bash scripts can send availability alerts and heartbeat reports to a Telegram chat. They run independently of the Python bot. They require Bash 5, curl, `flock`, the usual Linux core utilities, and Python 3 with the standard `sqlite3` module for the checker.
 
 ```bash
 install -m 0600 .env.example .env
@@ -42,6 +42,8 @@ Edit `.env` with the bot token and chat ID. This is a local Bash configuration f
 
 Run `./check_sites.sh` and `./heartbeat.sh`, or schedule them in cron. For example, run the checker every minute and the heartbeat twice an hour from an absolute path. Repeated alerts for a site have a 30-minute cooldown. A Tor probe that receives no HTTP response triggers an alert after three consecutive checks.
 
+The checker records incidents in `incidents.sqlite3` in its state directory. A successful check closes an incident and triggers a recovery message if Telegram accepted an earlier failure alert. The duration runs from the first observed failure to the first healthy result. Failed deliveries are retried on later checks when applicable. Each run sends up to 20 notifications, prioritizing recoveries. Resolved incidents and incidents for removed sites are kept for 90 days. The checker imports cooldowns for sites that still fail at upgrade and preserves ongoing Tor failure counts from the previous state files.
+
 The checker atomically replaces `sites.tsv` in the monitor state directory after each run. The file is private to the checker account by default. The heartbeat reuses it when the site list matches and the results are at most three minutes old. It runs its own probes when a current snapshot is unavailable.
 
 Set `MONITOR_ENV_FILE`, `MONITOR_SITES_FILE`, `MONITOR_STATE_DIR` or `MONITOR_TOR_PROXY` to override the local defaults.
@@ -50,7 +52,7 @@ The Telegram **Site-uri** button and `/sites` command read the saved results. Th
 
 When the checker and bot run under the same account with the default paths, they share the snapshot automatically. If you set `MONITOR_STATE_DIR` for the checker, give the bot the same setting or point `MONITOR_SNAPSHOT_FILE` directly to the checker’s `sites.tsv` using an absolute path.
 
-For separate accounts, use a state directory owned by the checker, with a shared group and mode `2750` so new files inherit the group. Give the bot traversal access to the parent directories and set `MONITOR_SNAPSHOT_MODE=0640` in the checker environment. This gives the group read access to the snapshot while the other state files remain private.
+For separate accounts, use a state directory owned by the checker, with a shared group and mode `2750` so new files inherit the group. Give the bot traversal access to the parent directories and set `MONITOR_SNAPSHOT_MODE=0640` in the checker environment. This gives the group read access to the snapshot and incident database while the other state files remain private.
 
 ## Tests
 

@@ -6,6 +6,9 @@ credentials.*.json
 !credentials.example.json
 config.local.*
 sites.local.*
+sites.tsv
+incidents.sqlite3
+incidents.sqlite3-*
 *.key
 *.pem
 *.log
