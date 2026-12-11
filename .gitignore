@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+credentials.json
+credentials.*.json
+!credentials.example.json
+config.local.*
+sites.local.*
+*.key
+*.pem
+*.log
+.runtime/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
