@@ -45,6 +45,7 @@ load_monitor() {
     fi
 
     TOR_PROXY=${MONITOR_TOR_PROXY:-127.0.0.1:9050}
+    STATE_DIR=${MONITOR_STATE_DIR:-"$SCRIPT_DIR/.runtime/site-monitor"}
 }
 
 is_onion() {
@@ -72,6 +73,7 @@ probe_site() {
 
 probe_sites() {
     local index
+    STATUSES=()
     WORK_DIR=$(mktemp -d)
     trap 'rm -rf -- "$WORK_DIR"' EXIT
     for index in "${!SITES[@]}"; do
@@ -81,6 +83,41 @@ probe_sites() {
         fi
     done
     wait
+    for index in "${!SITES[@]}"; do
+        read -r 'STATUSES[index]' < "$WORK_DIR/$index"
+    done
+    CHECKED_AT=$(date +%s)
+}
+
+save_snapshot() (
+    local temporary index
+    temporary=$(mktemp -- "$STATE_DIR/.sites.tsv.XXXXXX") || return 1
+    trap 'rm -f -- "$temporary"' EXIT
+    {
+        printf 'v1\t%s\n' "$CHECKED_AT" || return 1
+        for index in "${!SITES[@]}"; do
+            printf '%s\t%s\n' "${STATUSES[index]}" "${SITES[index]}" || return 1
+        done
+    } > "$temporary" || return 1
+    mv -fT -- "$temporary" "$STATE_DIR/sites.tsv"
+)
+
+read_fresh_snapshot() {
+    local now=$1 version timestamp index status site trailing
+    IFS=$'\t' read -r version timestamp || return 1
+    [[ "$version" == v1 && "$timestamp" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    (( now >= timestamp && now - timestamp <= 180 )) || return 1
+
+    STATUSES=()
+    for index in "${!SITES[@]}"; do
+        IFS=$'\t' read -r status site || return 1
+        [[ "$status" =~ ^[0-9]{3}$ && "$site" == "${SITES[index]}" ]] || return 1
+        STATUSES[index]=$status
+    done
+    if IFS= read -r trailing || [[ -n "$trailing" ]]; then
+        return 1
+    fi
+    CHECKED_AT=$timestamp
 }
 
 send_telegram() {

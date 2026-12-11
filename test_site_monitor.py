@@ -1,9 +1,11 @@
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 
 
@@ -19,6 +21,7 @@ class SiteMonitorTests(unittest.TestCase):
         self.directory = Path(fixture.name)
         self.alerts = self.directory / "alerts.jsonl"
         self.sites = self.directory / "sites.txt"
+        self.snapshot = self.directory / "state" / "sites.tsv"
         self.sites.write_text(f"# Test URLs\n{DIRECT}\n{ONION}\n{ONION}\n")
         curl = self.directory / "curl"
         curl.write_text(textwrap.dedent('''\
@@ -100,6 +103,40 @@ class SiteMonitorTests(unittest.TestCase):
         self.assertIn(f"{DIRECT} — HTTP 200", messages[0])
         self.assertIn(f"{ONION} — no HTTP response", messages[0])
         self.assertEqual(messages[0].count(ONION), 1)
+
+    def test_checker_writes_snapshot_and_heartbeat_reuses_it(self):
+        completed, messages = self.run_monitor(tor="000")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(messages, [])
+        header, *results = self.snapshot.read_text().splitlines()
+        version, checked_at = header.split("\t")
+        self.assertEqual(version, "v1")
+        self.assertLessEqual(abs(time.time() - int(checked_at)), 5)
+        self.assertEqual(results, [f"200\t{DIRECT}", f"000\t{ONION}"])
+        self.assertEqual(stat.S_IMODE(self.snapshot.stat().st_mode), 0o600)
+
+        completed, messages = self.run_monitor("heartbeat.sh", direct="503", tor="200")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn(f"{DIRECT} — HTTP 200", messages[0])
+        self.assertIn(f"{ONION} — no HTTP response", messages[0])
+
+        completed, _ = self.run_monitor(tor="200")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn(f"200\t{ONION}\n", self.snapshot.read_text())
+        self.assertEqual(list(self.snapshot.parent.glob(".sites.tsv.*")), [])
+
+    def test_heartbeat_probes_when_snapshot_does_not_match(self):
+        self.snapshot.parent.mkdir()
+        for timestamp, rows in (
+            (int(time.time()) - 181, f"200\t{DIRECT}\n200\t{ONION}\n"),
+            (int(time.time()), f"200\t{DIRECT}\n"),
+            (int(time.time()), f"malformed\t{DIRECT}\n200\t{ONION}\n"),
+        ):
+            with self.subTest(timestamp=timestamp, snapshot_rows=rows):
+                self.snapshot.write_text(f"v1\t{timestamp}\n{rows}")
+                completed, messages = self.run_monitor("heartbeat.sh", direct="503")
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertIn(f"{DIRECT} — HTTP 503", messages[0])
 
     def test_url_credentials_are_rejected_before_probing(self):
         self.sites.write_text("https://user:pass@example.com/\n")

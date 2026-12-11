@@ -6,13 +6,16 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/monitor_common.sh"
 
 load_monitor
-probe_sites
+now=$(date +%s)
+if [[ ! -r "$STATE_DIR/sites.tsv" ]] || ! read_fresh_snapshot "$now" < "$STATE_DIR/sites.tsv"; then
+    probe_sites
+fi
 
-header="Heartbeat at $(date '+%Y-%m-%d %H:%M %Z')"
+header="Heartbeat — checked at $(date -d "@$CHECKED_AT" '+%Y-%m-%d %H:%M %Z')"
 report=$header
 for index in "${!SITES[@]}"; do
     site=${SITES[index]}
-    read -r status < "$WORK_DIR/$index"
+    status=${STATUSES[index]}
     if is_healthy "$status"; then
         line="✅ $site — HTTP $status"
     elif [[ "$status" == 000 ]]; then

@@ -6,7 +6,6 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/monitor_common.sh"
 
 load_monitor
-STATE_DIR=${MONITOR_STATE_DIR:-"$SCRIPT_DIR/.runtime/site-monitor"}
 mkdir -p -- "$STATE_DIR"
 exec 9>"$STATE_DIR/check.lock"
 flock -n -E 75 9 || {
@@ -18,12 +17,16 @@ flock -n -E 75 9 || {
 }
 probe_sites
 
-now=$(date +%s)
-local_time=$(date '+%Y-%m-%d %H:%M %Z')
+now=$CHECKED_AT
+local_time=$(date -d "@$now" '+%Y-%m-%d %H:%M %Z')
 send_error=0
+if ! save_snapshot; then
+    printf 'Could not save the website status snapshot.\n' >&2
+    send_error=1
+fi
 for index in "${!SITES[@]}"; do
     site=${SITES[index]}
-    read -r status < "$WORK_DIR/$index"
+    status=${STATUSES[index]}
     key=$(printf '%s' "$site" | sha256sum)
     alert_file="$STATE_DIR/${key%% *}.alert"
     tor_file="$STATE_DIR/${key%% *}.tor"

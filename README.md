@@ -40,7 +40,9 @@ cp sites.example.txt sites.local.txt
 
 Edit `.env` with the bot token and chat ID. This is a local Bash configuration file. List your URLs in `sites.local.txt`, one per line. Blank lines and lines that start with `#` are skipped. Use URLs that are safe to include in Telegram messages. The scripts validate HTTPS certificates by default. For `.onion` URLs, they use the local Tor SOCKS listener and resolve the hostname through Tor.
 
-Run `./check_sites.sh` and `./heartbeat.sh`, or schedule them in cron. For example, run the checker every minute and the heartbeat twice an hour from an absolute path. Repeated alerts for a site have a 30-minute cooldown. A Tor probe that receives no HTTP response triggers an alert after three consecutive checks. The heartbeat reports what it observed during its own run.
+Run `./check_sites.sh` and `./heartbeat.sh`, or schedule them in cron. For example, run the checker every minute and the heartbeat twice an hour from an absolute path. Repeated alerts for a site have a 30-minute cooldown. A Tor probe that receives no HTTP response triggers an alert after three consecutive checks.
+
+The checker atomically replaces `sites.tsv` in the monitor state directory after each run. The file is private to the checker account. The heartbeat reuses it when the site list matches and the results are at most three minutes old. It runs its own probes when a current snapshot is unavailable.
 
 Set `MONITOR_ENV_FILE`, `MONITOR_SITES_FILE`, `MONITOR_STATE_DIR` or `MONITOR_TOR_PROXY` to override the local defaults.
 
