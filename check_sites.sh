@@ -5,7 +5,22 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=monitor_common.sh
 source "$SCRIPT_DIR/monitor_common.sh"
 
-load_monitor
+mode=notify
+if [[ ${1:-} == --probe-only ]]; then
+    mode=probe
+    shift
+fi
+if (( $# != 0 )); then
+    printf 'Usage: %s [--probe-only]\n' "${0##*/}" >&2
+    exit 2
+fi
+load_monitor "$mode"
+if [[ "$mode" == probe ]]; then
+    probe_sites
+    write_snapshot
+    exit
+fi
+
 mkdir -p -- "$STATE_DIR"
 exec 9>"$STATE_DIR/check.lock"
 flock -n -E 75 9 || {

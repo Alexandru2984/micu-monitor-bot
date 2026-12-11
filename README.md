@@ -68,6 +68,21 @@ The watchdog saves delivery state in the systemd state directory when available,
 
 For separate accounts, use a state directory owned by the checker, with a shared group and mode `2750` so new files inherit the group. Give the bot traversal access to the parent directories and set `MONITOR_SNAPSHOT_MODE=0640` in the checker environment. This gives the group read access to the snapshot and incident database while the other state files remain private.
 
+## Preflight checks
+
+Use the real site list to check connectivity, TLS and Tor before scheduling a checker. Probe mode prints the versioned snapshot to standard output and exits before opening the persistent state directory or sending Telegram messages. It works without Telegram credentials. Treat the output as private when it contains internal or Tor addresses.
+
+```bash
+MONITOR_SITES_FILE=/path/to/sites.local.txt ./check_sites.sh --probe-only
+```
+
+On the bot side, run the preflight as the same account and with the same environment as the intended service. The first command checks the local credential file and environment. The second also requires a fresh snapshot and incident database. Both exit before starting polling.
+
+```bash
+.venv/bin/python cf_analytics_bot.py --check-config
+.venv/bin/python cf_analytics_bot.py --check-monitor-state
+```
+
 ## Tests
 
 ```bash

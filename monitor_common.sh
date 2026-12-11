@@ -3,6 +3,7 @@
 umask 077
 
 load_monitor() {
+    local mode=${1:-notify}
     local env_file=${MONITOR_ENV_FILE:-"$SCRIPT_DIR/.env"}
     local sites_file=${MONITOR_SITES_FILE:-"$SCRIPT_DIR/sites.local.txt"}
     local site authority
@@ -12,7 +13,7 @@ load_monitor() {
         # shellcheck source=/dev/null
         source "$env_file"
     fi
-    if [[ ! ${BOT_TOKEN:-} =~ ^[0-9]+:[A-Za-z0-9_-]+$ || ! ${CHAT_ID:-} =~ ^-?[1-9][0-9]*$ ]]; then
+    if [[ "$mode" == notify && ( ! ${BOT_TOKEN:-} =~ ^[0-9]+:[A-Za-z0-9_-]+$ || ! ${CHAT_ID:-} =~ ^-?[1-9][0-9]*$ ) ]]; then
         printf 'Set a valid BOT_TOKEN and CHAT_ID in the monitor environment.\n' >&2
         return 1
     fi

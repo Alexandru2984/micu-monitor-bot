@@ -52,13 +52,13 @@ class SiteMonitorTests(unittest.TestCase):
             '''))
         curl.chmod(0o700)
 
-    def run_monitor(self, script="check_sites.sh", *, tor="200", direct="200", send_failure=False, snapshot_mode="0600"):
+    def run_monitor(self, script="check_sites.sh", *, tor="200", direct="200", send_failure=False, snapshot_mode="0600", probe_only=False):
         self.alerts.write_text("")
         env = dict(
             os.environ,
             PATH=f"{self.directory}:{os.environ['PATH']}",
-            BOT_TOKEN="1:synthetic",
-            CHAT_ID="42",
+            BOT_TOKEN="" if probe_only else "1:synthetic",
+            CHAT_ID="" if probe_only else "42",
             MONITOR_ENV_FILE=str(self.directory / "missing.env"),
             MONITOR_SITES_FILE=str(self.sites),
             MONITOR_STATE_DIR=str(self.directory / "state"),
@@ -69,9 +69,10 @@ class SiteMonitorTests(unittest.TestCase):
             MONITOR_TEST_ALERTS=str(self.alerts),
             MONITOR_TEST_SEND_FAILURE=str(int(send_failure)),
         )
-        completed = subprocess.run(
-            ["bash", str(ROOT / script)], env=env, capture_output=True, text=True, timeout=15,
-        )
+        command = ["bash", str(ROOT / script)]
+        if probe_only:
+            command.append("--probe-only")
+        completed = subprocess.run(command, env=env, capture_output=True, text=True, timeout=15)
         messages = [json.loads(line) for line in self.alerts.read_text().splitlines()]
         return completed, messages
 
@@ -138,6 +139,15 @@ class SiteMonitorTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn(f"200\t{ONION}\n", self.snapshot.read_text())
         self.assertEqual(list(self.snapshot.parent.glob(".sites.tsv.*")), [])
+
+    def test_probe_only_prints_results_without_persistent_state_or_alerts(self):
+        completed, messages = self.run_monitor(probe_only=True, direct="503", tor="000")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        header, *results = completed.stdout.splitlines()
+        self.assertRegex(header, r"^v1\t[0-9]+$")
+        self.assertEqual(results, [f"503\t{DIRECT}", f"000\t{ONION}"])
+        self.assertEqual(messages, [])
+        self.assertFalse(self.snapshot.parent.exists())
 
     def test_heartbeat_probes_when_snapshot_does_not_match(self):
         self.snapshot.parent.mkdir()

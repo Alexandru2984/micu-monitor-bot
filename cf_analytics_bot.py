@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import datetime
 import ipaddress
@@ -45,7 +46,7 @@ from site_incident_view import (
     read_incident_overview,
 )
 from site_incidents import INCIDENT_DB
-from site_status import format_site_status, read_site_snapshot
+from site_status import SNAPSHOT_MAX_AGE_SECONDS, format_site_status, read_site_snapshot
 
 
 LOGGER = logging.getLogger("cf_bot")
@@ -1020,15 +1021,61 @@ def build_application(settings: Settings) -> Application:
     return application
 
 
-def main() -> None:
+def check_monitor_state(settings: Settings) -> bool:
+    now = int(time.time())
+    try:
+        snapshot = read_site_snapshot(settings.site_snapshot_path)
+    except (OSError, ValueError) as error:
+        LOGGER.error("Website snapshot could not be read (%s)", type(error).__name__)
+        return False
+    try:
+        incidents = read_incident_overview(settings.incident_database_path, now=now, window="24h")
+    except (OSError, sqlite3.Error) as error:
+        LOGGER.error("Incident database could not be read (%s)", type(error).__name__)
+        return False
+
+    if not 0 <= now - snapshot.checked_at <= SNAPSHOT_MAX_AGE_SECONDS:
+        LOGGER.error("Website snapshot is stale or dated in the future")
+        return False
+    if not 0 <= now - incidents.checked_at <= SNAPSHOT_MAX_AGE_SECONDS:
+        LOGGER.error("Incident database checkpoint is stale or dated in the future")
+        return False
+
+    print(f"Monitor snapshot and incident database are readable and fresh ({len(snapshot.results)} sites).")
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Telegram bot for Cloudflare and website monitoring")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--check-config", action="store_true", help="validate local bot configuration and exit")
+    checks.add_argument(
+        "--check-monitor-state", action="store_true", help="validate configuration and read current monitor state",
+    )
+    args = parser.parse_args(argv)
     configure_logging()
-    settings = Settings.load()
+    try:
+        settings = Settings.load()
+    except ConfigurationError as error:
+        LOGGER.error("Bot configuration is invalid: %s", error)
+        return 1
+    except OSError as error:
+        LOGGER.error("Bot configuration could not be loaded (%s)", type(error).__name__)
+        return 1
+
+    if args.check_config:
+        print("Bot configuration is valid.")
+        return 0
+    if args.check_monitor_state:
+        return 0 if check_monitor_state(settings) else 1
+
     settings.runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if settings.watchdog_threshold and settings.watchdog_state_path is not None:
         settings.watchdog_state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     application = build_application(settings)
     application.run_polling(drop_pending_updates=True, bootstrap_retries=3)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
