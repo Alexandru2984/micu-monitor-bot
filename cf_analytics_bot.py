@@ -26,6 +26,7 @@ from fpdf import FPDF
 from matplotlib.dates import DateFormatter
 from requests.adapters import HTTPAdapter
 from telegram import LinkPreviewOptions, ReplyKeyboardMarkup, Update
+from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -36,6 +37,7 @@ from telegram.ext import (
 )
 from urllib3.util.retry import Retry
 
+from monitor_watchdog import WatchdogState, read_watchdog_state, save_watchdog_state, snapshot_problem
 from site_incident_view import (
     INCIDENT_WINDOWS,
     format_incident_overview,
@@ -110,6 +112,8 @@ class Settings:
     nginx_error_log: Path
     site_snapshot_path: Path = DEFAULT_SITE_STATE_DIR / "sites.tsv"
     incident_database_path: Path = DEFAULT_SITE_STATE_DIR / INCIDENT_DB
+    watchdog_threshold: int = 0
+    watchdog_state_path: Path | None = None
 
     @classmethod
     def load(
@@ -179,6 +183,16 @@ class Settings:
         incident_database_path = Path(
             os.environ.get("MONITOR_INCIDENT_DB", site_snapshot_path.with_name(INCIDENT_DB))
         ).resolve()
+        threshold = os.environ.get("MONITOR_WATCHDOG_SECONDS", "0")
+        if not re.fullmatch(r"[0-9]{1,9}", threshold):
+            raise ConfigurationError("MONITOR_WATCHDOG_SECONDS must be a non-negative integer")
+        state_directory = os.environ.get("STATE_DIRECTORY", "").partition(":")[0]
+        watchdog_directory = Path(state_directory) if state_directory else runtime_dir
+        watchdog_state_path = Path(os.environ.get(
+            "MONITOR_WATCHDOG_STATE_FILE", watchdog_directory / "monitor-watchdog.json",
+        )).resolve()
+        if int(threshold) and watchdog_state_path in (path, site_snapshot_path, incident_database_path, nginx_error_log):
+            raise ConfigurationError("The monitor watchdog state needs its own file")
         return cls(
             bot_token=bot_token,
             allowed_chat_id=chat_id,
@@ -189,6 +203,8 @@ class Settings:
             nginx_error_log=nginx_error_log,
             site_snapshot_path=site_snapshot_path,
             incident_database_path=incident_database_path,
+            watchdog_threshold=int(threshold),
+            watchdog_state_path=watchdog_state_path,
         )
 
 
@@ -819,6 +835,45 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await reply_error(update, "ip-lookup")
 
 
+async def check_monitor_watchdog(context: ContextTypes.DEFAULT_TYPE) -> None:
+    settings: Settings = context.application.bot_data["settings"]
+    path = settings.watchdog_state_path or settings.runtime_dir / "monitor-watchdog.json"
+    source = settings.site_snapshot_path
+    now = int(time.time())
+
+    try:
+        try:
+            state = await asyncio.to_thread(read_watchdog_state, path, source)
+        except ValueError:
+            LOGGER.warning("Monitor watchdog state was invalid")
+            state = WatchdogState()
+        problem, observed_since = await asyncio.to_thread(
+            snapshot_problem, source, now=now, threshold=settings.watchdog_threshold,
+        )
+        if problem is None:
+            if state.notified:
+                await context.bot.send_message(
+                    chat_id=settings.allowed_chat_id,
+                    text="✅ Monitorul site-urilor publică din nou rezultate recente.",
+                )
+            if state.unavailable_since is not None:
+                await asyncio.to_thread(save_watchdog_state, path, source, WatchdogState())
+            return
+
+        since = min(state.unavailable_since or now, observed_since, now)
+        pending = WatchdogState(since, state.notified)
+        if pending != state:
+            await asyncio.to_thread(save_watchdog_state, path, source, pending)
+        if not pending.notified and now - since >= settings.watchdog_threshold:
+            await context.bot.send_message(
+                chat_id=settings.allowed_chat_id,
+                text=f"⚠️ Monitorul site-urilor nu are rezultate recente.\n\n{problem}",
+            )
+            await asyncio.to_thread(save_watchdog_state, path, source, WatchdogState(since, True))
+    except (OSError, TelegramError) as error:
+        LOGGER.warning("Monitor watchdog check failed with %s", type(error).__name__)
+
+
 async def check_alerts(context: ContextTypes.DEFAULT_TYPE) -> None:
     client: CloudflareClient = context.application.bot_data["cloudflare"]
     settings: Settings = context.application.bot_data["settings"]
@@ -945,6 +1000,8 @@ def build_application(settings: Settings) -> Application:
     if application.job_queue is None:
         raise ConfigurationError("Telegram job queue support is unavailable")
     application.job_queue.run_repeating(check_alerts, interval=300, first=60, name="alerts")
+    if settings.watchdog_threshold:
+        application.job_queue.run_repeating(check_monitor_watchdog, interval=60, first=1, name="monitor-watchdog")
     application.job_queue.run_daily(
         send_daily_report,
         time=datetime.time(hour=7, minute=0, tzinfo=ZoneInfo("Europe/Bucharest")),
@@ -957,6 +1014,8 @@ def main() -> None:
     configure_logging()
     settings = Settings.load()
     settings.runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if settings.watchdog_threshold and settings.watchdog_state_path is not None:
+        settings.watchdog_state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     application = build_application(settings)
     application.run_polling(drop_pending_updates=True, bootstrap_retries=3)
 

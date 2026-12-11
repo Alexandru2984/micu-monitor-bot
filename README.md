@@ -58,6 +58,12 @@ When the checker and bot run under the same account with the default paths, they
 
 The bot opens `incidents.sqlite3` read-only next to the snapshot. Set `MONITOR_INCIDENT_DB` in the bot environment if you store it at another absolute path.
 
+### Monitor watchdog
+
+Set `MONITOR_WATCHDOG_SECONDS=300` in the bot environment to receive a Telegram alert when website checks stop publishing fresh results. The bot checks about once a minute and sends a recovery message after a fresh snapshot appears. Missing, unreadable or invalid snapshots must remain unavailable for the configured interval. Set the value to `0` to disable the watchdog, which is the default.
+
+The watchdog saves delivery state in the systemd state directory when available, or in the bot runtime directory. Set `MONITOR_WATCHDOG_STATE_FILE` to a writable file path in a persistent directory to retain that state across restarts in other environments.
+
 For separate accounts, use a state directory owned by the checker, with a shared group and mode `2750` so new files inherit the group. Give the bot traversal access to the parent directories and set `MONITOR_SNAPSHOT_MODE=0640` in the checker environment. This gives the group read access to the snapshot and incident database while the other state files remain private.
 
 ## Tests

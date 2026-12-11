@@ -154,6 +154,7 @@ class SiteCommandTests(unittest.IsolatedAsyncioTestCase):
             bot_token="12345678:" + "X" * 35,
             cloudflare_api_token="Y" * 40,
             cloudflare_zone_id="a" * 32,
+            watchdog_threshold=0,
         )
         application = bot.build_application(settings)
         commands = {

@@ -2,11 +2,13 @@ import asyncio
 import ast
 import json
 import logging
+import os
 import re
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import cf_analytics_bot as bot
 
@@ -90,6 +92,22 @@ class SecurityTests(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(bot.ConfigurationError):
                 bot.Settings.load(link, require_root_owner=False)
+
+    def test_watchdog_settings_reject_invalid_interval_and_state_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.credentials(directory)
+            env = {"MONITOR_WATCHDOG_SECONDS": "300", "STATE_DIRECTORY": directory}
+            with patch.dict(os.environ, env, clear=True):
+                settings = bot.Settings.load(path, require_root_owner=False)
+                self.assertEqual(settings.watchdog_threshold, 300)
+                self.assertEqual(settings.watchdog_state_path, Path(directory) / "monitor-watchdog.json")
+            for overrides in (
+                {"MONITOR_WATCHDOG_SECONDS": "-1"},
+                {"MONITOR_WATCHDOG_STATE_FILE": str(path)},
+            ):
+                with patch.dict(os.environ, env | overrides, clear=True):
+                    with self.assertRaises(bot.ConfigurationError):
+                        bot.Settings.load(path, require_root_owner=False)
 
     def test_bounded_json_rejects_status_size_and_invalid_json(self):
         with self.assertRaises(bot.UpstreamError) as raised:

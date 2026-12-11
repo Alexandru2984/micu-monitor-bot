@@ -9,6 +9,7 @@ sites.local.*
 sites.tsv
 incidents.sqlite3
 incidents.sqlite3-*
+monitor-watchdog.json
 *.key
 *.pem
 *.log
