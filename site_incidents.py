@@ -8,7 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
-from site_status import SiteResult, SiteSnapshot, parse_site_snapshot
+from site_status import SiteResult, SiteSnapshot, format_duration, parse_site_snapshot
 
 
 INCIDENT_DB = "incidents.sqlite3"
@@ -49,16 +49,6 @@ class Notification:
     kind: str
     timestamp: int
     message: str
-
-
-def format_duration(seconds: int) -> str:
-    minutes, seconds = divmod(max(0, seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    if hours:
-        return f"{hours}h {minutes}m"
-    if minutes:
-        return f"{minutes}m {seconds}s"
-    return f"{seconds}s"
 
 
 def legacy_number(path: Path) -> int:

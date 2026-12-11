@@ -2,7 +2,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Iterable, Mapping
 
 
 SNAPSHOT_MAX_BYTES = 1024 * 1024
@@ -63,7 +63,47 @@ def parse_site_snapshot(stream: BinaryIO) -> SiteSnapshot:
     return SiteSnapshot(int(timestamp[1]), tuple(results.values()))
 
 
-def format_site_status(snapshot: SiteSnapshot, *, now: float) -> str:
+def format_duration(seconds: int) -> str:
+    minutes, seconds = divmod(max(0, seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {seconds}s"
+    return f"{seconds}s"
+
+
+def bounded_report(heading: list[str], rows: Iterable[str], *, total: int, remainder: str) -> str:
+    lines = [*heading, ""]
+    remaining = REPORT_MAX_UNITS - len("\n".join(lines).encode("utf-16-le")) // 2 - 100
+    shown = 0
+    for row in rows:
+        units = len(row.encode("utf-16-le")) // 2 + 1
+        if units > remaining:
+            break
+        lines.append(row)
+        remaining -= units
+        shown += 1
+    if shown < total:
+        lines.append(f"… Încă {total - shown} {remainder}.")
+    return "\n".join(lines)
+
+
+def site_status_row(result: SiteResult, checked_at: int, active_since: Mapping[str, int]) -> str:
+    if result.code == "000":
+        line = f"⚠️ {result.url} — fără răspuns HTTP"
+    else:
+        icon = "✅" if result.healthy else "❌"
+        line = f"{icon} {result.url} — HTTP {result.code}"
+    start = active_since.get(result.url)
+    if not result.healthy and start is not None and start <= checked_at:
+        line += f" · incident de {format_duration(checked_at - start)}"
+    return line
+
+
+def format_site_status(
+    snapshot: SiteSnapshot, *, now: float, active_since: Mapping[str, int] | None = None,
+) -> str:
     healthy = sum(result.healthy for result in snapshot.results)
     no_response = sum(result.code == "000" for result in snapshot.results)
     errors = len(snapshot.results) - healthy - no_response
@@ -75,20 +115,7 @@ def format_site_status(snapshot: SiteSnapshot, *, now: float) -> str:
     ]
     if not 0 <= now - snapshot.checked_at <= SNAPSHOT_MAX_AGE_SECONDS:
         lines.append("⚠️ Datele nu sunt recente.")
-    lines.append("")
-
-    remaining = REPORT_MAX_UNITS - len("\n".join(lines).encode("utf-16-le")) // 2 - 100
-    for index, result in enumerate(sorted(snapshot.results, key=lambda item: item.healthy)):
-        if result.code == "000":
-            line = f"⚠️ {result.url} — fără răspuns HTTP"
-        else:
-            icon = "✅" if result.healthy else "❌"
-            line = f"{icon} {result.url} — HTTP {result.code}"
-        units = len(line.encode("utf-16-le")) // 2 + 1
-        if units > remaining:
-            omitted = len(snapshot.results) - index
-            lines.append(f"… Încă {omitted} în raportul Heartbeat.")
-            break
-        lines.append(line)
-        remaining -= units
-    return "\n".join(lines)
+    starts = active_since or {}
+    ordered = sorted(snapshot.results, key=lambda item: item.healthy)
+    rows = (site_status_row(result, snapshot.checked_at, starts) for result in ordered)
+    return bounded_report(lines, rows, total=len(ordered), remainder="în raportul Heartbeat")

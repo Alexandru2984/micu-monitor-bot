@@ -50,7 +50,11 @@ Set `MONITOR_ENV_FILE`, `MONITOR_SITES_FILE`, `MONITOR_STATE_DIR` or `MONITOR_TO
 
 The Telegram **Site-uri** button and `/sites` command read the saved results. The reply shows the last check time and lists affected sites first. Results older than three minutes are marked as stale. Send `/start` to refresh an existing Telegram keyboard.
 
+The **Incidente** button opens active incidents and recent recoveries. Use `/incidents 24h`, `/incidents 7d` or `/incidents 30d` to change the history window. Active incidents show the duration observed as of the latest recorded check. Sites removed from the list are labeled as removed. The site overview also shows the observed duration alongside active incidents.
+
 When the checker and bot run under the same account with the default paths, they share the snapshot automatically. If you set `MONITOR_STATE_DIR` for the checker, give the bot the same setting or point `MONITOR_SNAPSHOT_FILE` directly to the checker’s `sites.tsv` using an absolute path.
+
+The bot opens `incidents.sqlite3` read-only next to the snapshot. Set `MONITOR_INCIDENT_DB` in the bot environment if you store it at another absolute path.
 
 For separate accounts, use a state directory owned by the checker, with a shared group and mode `2750` so new files inherit the group. Give the bot traversal access to the parent directories and set `MONITOR_SNAPSHOT_MODE=0640` in the checker environment. This gives the group read access to the snapshot and incident database while the other state files remain private.
 

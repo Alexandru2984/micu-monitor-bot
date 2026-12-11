@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import cf_analytics_bot as bot
+from site_incidents import INCIDENT_DB, observe
 from site_status import (
     REPORT_MAX_UNITS,
     SNAPSHOT_MAX_BYTES,
@@ -73,7 +74,11 @@ class SiteCommandTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.snapshot = Path(directory.name) / "sites.tsv"
-        settings = SimpleNamespace(allowed_chat_id=1234, site_snapshot_path=self.snapshot)
+        settings = SimpleNamespace(
+            allowed_chat_id=1234,
+            site_snapshot_path=self.snapshot,
+            incident_database_path=self.snapshot.with_name(INCIDENT_DB),
+        )
         self.context = SimpleNamespace(application=SimpleNamespace(bot_data={"settings": settings}))
         self.update = SimpleNamespace(
             effective_chat=SimpleNamespace(id=1234, type="private"),
@@ -88,6 +93,17 @@ class SiteCommandTests(unittest.IsolatedAsyncioTestCase):
         response = self.update.effective_message.reply_text.await_args
         self.assertIn("https://example.com — HTTP 200", response.args[0])
         self.assertTrue(response.kwargs["link_preview_options"].is_disabled)
+
+    async def test_sites_displays_duration_as_of_snapshot_time(self):
+        checked_at = int(time.time()) - 260
+        site = SiteResult("https://example.com", "503")
+        observe(self.snapshot.parent, SiteSnapshot(checked_at - 120, (site,)))
+        observe(self.snapshot.parent, SiteSnapshot(checked_at, (site,)))
+        self.snapshot.write_text(f"v1\t{checked_at}\n503\t{site.url}\n")
+        await bot.handle_text(self.update, self.context)
+        reply = self.update.effective_message.reply_text.await_args.args[0]
+        self.assertIn("HTTP 503 · incident de 2m 0s", reply)
+        self.assertIn("Datele nu sunt recente", reply)
 
     async def test_direct_command_checks_authorization_before_reading(self):
         self.update.effective_user.id = 5678
@@ -120,4 +136,5 @@ class SiteCommandTests(unittest.IsolatedAsyncioTestCase):
             for name in getattr(handler, "commands", ())
         }
         self.assertIs(commands["sites"], bot.sites)
+        self.assertIs(commands["incidents"], bot.incidents)
         self.assertIs(commands["status"], bot.status)

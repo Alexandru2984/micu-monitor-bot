@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import stat
 import tempfile
 import time
@@ -35,6 +36,13 @@ from telegram.ext import (
 )
 from urllib3.util.retry import Retry
 
+from site_incident_view import (
+    INCIDENT_WINDOWS,
+    format_incident_overview,
+    read_active_incidents,
+    read_incident_overview,
+)
+from site_incidents import INCIDENT_DB
 from site_status import format_site_status, read_site_snapshot
 
 
@@ -55,7 +63,8 @@ MENU_BUTTONS = [
     ["📊 Trafic", "📡 DNS", "🍕 Status"],
     ["🌍 Țări", "🔗 Pagini", "🏠 Hosts"],
     ["📋 Sumar", "🛡️ Threats", "🖥️ Server"],
-    ["🌐 Site-uri", "🔍 Nginx Errors", "🕵️ IP Lookup"],
+    ["🌐 Site-uri", "🕓 Incidente"],
+    ["🔍 Nginx Errors", "🕵️ IP Lookup"],
 ]
 MAIN_MARKUP = ReplyKeyboardMarkup(MENU_BUTTONS, resize_keyboard=True)
 
@@ -99,6 +108,7 @@ class Settings:
     runtime_dir: Path
     nginx_error_log: Path
     site_snapshot_path: Path = DEFAULT_SITE_STATE_DIR / "sites.tsv"
+    incident_database_path: Path = DEFAULT_SITE_STATE_DIR / INCIDENT_DB
 
     @classmethod
     def load(
@@ -165,6 +175,9 @@ class Settings:
         site_snapshot_path = Path(
             os.environ.get("MONITOR_SNAPSHOT_FILE", site_state_dir / "sites.tsv")
         ).resolve()
+        incident_database_path = Path(
+            os.environ.get("MONITOR_INCIDENT_DB", site_snapshot_path.with_name(INCIDENT_DB))
+        ).resolve()
         return cls(
             bot_token=bot_token,
             allowed_chat_id=chat_id,
@@ -174,6 +187,7 @@ class Settings:
             runtime_dir=runtime_dir,
             nginx_error_log=nginx_error_log,
             site_snapshot_path=site_snapshot_path,
+            incident_database_path=incident_database_path,
         )
 
 
@@ -693,8 +707,44 @@ async def sites(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text("Rezultatele pentru site-uri nu sunt disponibile.")
         return
 
+    active_since = {}
+    try:
+        active_since = await asyncio.to_thread(read_active_incidents, settings.incident_database_path)
+    except FileNotFoundError:
+        pass
+    except (OSError, sqlite3.Error):
+        LOGGER.warning("Active incidents could not be read")
+
     await update.effective_message.reply_text(
-        format_site_status(snapshot, now=time.time()),
+        format_site_status(snapshot, now=time.time(), active_since=active_since),
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+
+
+@authorized
+async def incidents(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    args = context.args or []
+    window = args[0].lower() if args else "24h"
+    if len(args) > 1 or window not in INCIDENT_WINDOWS:
+        await update.effective_message.reply_text("Folosește /incidents 24h, /incidents 7d sau /incidents 30d.")
+        return
+
+    settings: Settings = context.application.bot_data["settings"]
+    now = int(time.time())
+    try:
+        overview = await asyncio.to_thread(
+            read_incident_overview, settings.incident_database_path, now=now, window=window,
+        )
+    except FileNotFoundError:
+        await update.effective_message.reply_text("Monitorul nu a înregistrat încă verificări pentru istoric.")
+        return
+    except (OSError, sqlite3.Error):
+        LOGGER.warning("Incident history could not be read")
+        await update.effective_message.reply_text("Istoricul incidentelor nu este disponibil.")
+        return
+
+    await update.effective_message.reply_text(
+        format_incident_overview(overview, now=now, window=window),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 
@@ -730,6 +780,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         "🛡️ Threats": threats,
         "🖥️ Server": server_health,
         "🌐 Site-uri": sites,
+        "🕓 Incidente": incidents,
         "🔍 Nginx Errors": nginx_errors,
         "🕵️ IP Lookup": ip_lookup_prompt,
     }
@@ -866,6 +917,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CommandHandler("server", server_health))
     application.add_handler(CommandHandler("status", status))
     application.add_handler(CommandHandler("sites", sites))
+    application.add_handler(CommandHandler("incidents", incidents))
     application.add_handler(CommandHandler("traffic", traffic))
     application.add_handler(CommandHandler("dns", dns))
     application.add_handler(CommandHandler("countries", countries))
