@@ -33,7 +33,7 @@ A traffic spike is reported once per Cloudflare hour. Newly observed 5xx groups 
 
 ## Website checks
 
-The Bash scripts can send availability alerts and heartbeat reports to a Telegram chat. They run independently of the Python bot. They require Bash 5, curl, `flock`, the usual Linux core utilities, and Python 3 with the standard `sqlite3` module for the checker.
+The Bash scripts can send availability alerts and heartbeat reports to a Telegram chat. They run independently of the Python bot. They require Bash 5, curl, `flock`, the usual Linux core utilities, and Python 3 with its standard library.
 
 ```bash
 install -m 0600 .env.example .env
@@ -47,6 +47,8 @@ Run `./check_sites.sh` and `./heartbeat.sh`, or schedule them in cron. For examp
 The checker records incidents in `incidents.sqlite3` in its state directory. A successful check closes an incident and triggers a recovery message if Telegram accepted an earlier failure alert. The duration runs from the first observed failure to the first healthy result. Failed deliveries are retried on later checks when applicable. Each run sends up to 20 notifications, prioritizing recoveries. Resolved incidents and incidents for removed sites are kept for 90 days. On the first run with a new database, the checker imports cooldowns for sites that still fail and preserves ongoing Tor failure counts from the previous state directory. It supports both hashed markers and the original hostname-based markers, which stay on disk.
 
 The checker atomically replaces `sites.tsv` in the monitor state directory after each run. The file is private to the checker account by default. The heartbeat reuses it when the site list matches and the results are at most three minutes old. It runs its own probes when a current snapshot is unavailable.
+
+The scripts count a message as delivered after Telegram confirms it. The heartbeat retries transient transport and HTTP failures up to three times. It logs the site count after successful delivery and reports the HTTP and curl codes on failure.
 
 Set `MONITOR_ENV_FILE`, `MONITOR_SITES_FILE`, `MONITOR_STATE_DIR` or `MONITOR_TOR_PROXY` to override the local defaults.
 

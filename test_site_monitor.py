@@ -40,6 +40,9 @@ class SiteMonitorTests(unittest.TestCase):
                     sys.exit(22)
                 with open(os.environ['MONITOR_TEST_ALERTS'], 'a') as stream:
                     stream.write(json.dumps(config[2].removeprefix('text=')) + '\\n')
+                with open(args[args.index('--output') + 1], 'w') as stream:
+                    json.dump({'ok': True}, stream)
+                print('200', end='')
             else:
                 via_tor = args[-1].endswith('.onion')
                 assert ('--socks5-hostname' in args) == via_tor
@@ -118,6 +121,7 @@ class SiteMonitorTests(unittest.TestCase):
         self.assertIn(f"{DIRECT} — HTTP 200", messages[0])
         self.assertIn(f"{ONION} — no HTTP response", messages[0])
         self.assertEqual(messages[0].count(ONION), 1)
+        self.assertIn("Heartbeat delivered for 2 sites.", completed.stdout)
 
     def test_checker_writes_snapshot_and_heartbeat_reuses_it(self):
         completed, messages = self.run_monitor(tor="000")

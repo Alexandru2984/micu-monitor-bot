@@ -131,13 +131,35 @@ read_fresh_snapshot() {
 }
 
 send_telegram() {
-    local body=${1//\\/\\\\}
+    local body=${1//\\/\\\\} retries=${2:-0}
+    local response http_code curl_status=0 result=1
     body=${body//\"/\\\"}
     body=${body//$'\n'/\\n}
+    response=$(mktemp) || return 1
     # Pass credentials through stdin to keep them out of curl's arguments.
-    if ! printf 'url = "https://api.telegram.org/bot%s/sendMessage"\ndata-urlencode = "chat_id=%s"\ndata-urlencode = "text=%s"\n' \
-        "$BOT_TOKEN" "$CHAT_ID" "$body" | curl --disable --config - --silent --fail --max-time 15 --output /dev/null; then
-        printf 'Telegram message delivery failed.\n' >&2
-        return 1
+    http_code=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\ndata-urlencode = "chat_id=%s"\ndata-urlencode = "text=%s"\n' \
+        "$BOT_TOKEN" "$CHAT_ID" "$body" | curl --disable --config - --silent \
+        --connect-timeout 5 --max-time 15 --retry "$retries" --retry-connrefused --retry-max-time 45 \
+        --max-filesize 65536 --output "$response" --write-out '%{http_code}') || curl_status=$?
+    if [[ ! "$http_code" =~ ^[0-9]{3}$ ]]; then
+        http_code=000
     fi
+    if (( curl_status != 0 )) || [[ "$http_code" != 2[0-9][0-9] ]]; then
+        printf 'Telegram message delivery failed (HTTP %s, curl exit %s).\n' "$http_code" "$curl_status" >&2
+    elif python3 -c '
+import json
+import sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        response = json.load(stream)
+except (OSError, ValueError):
+    sys.exit(1)
+sys.exit(not isinstance(response, dict) or response.get("ok") is not True)
+' "$response"; then
+        result=0
+    else
+        printf 'Telegram did not confirm delivery (HTTP %s).\n' "$http_code" >&2
+    fi
+    rm -f -- "$response"
+    return "$result"
 }

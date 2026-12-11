@@ -24,9 +24,10 @@ for index in "${!SITES[@]}"; do
         line="❌ $site — HTTP $status"
     fi
     if (( ${#report} + ${#line} + 1 > 3500 )); then
-        send_telegram "$report"
+        send_telegram "$report" 3
         report=$header
     fi
     report+=$'\n'"$line"
 done
-send_telegram "$report"
+send_telegram "$report" 3
+printf 'Heartbeat delivered for %s sites.\n' "${#SITES[@]}"
