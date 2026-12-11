@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -23,7 +24,7 @@ import requests
 from fpdf import FPDF
 from matplotlib.dates import DateFormatter
 from requests.adapters import HTTPAdapter
-from telegram import ReplyKeyboardMarkup, Update
+from telegram import LinkPreviewOptions, ReplyKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -33,6 +34,8 @@ from telegram.ext import (
     filters,
 )
 from urllib3.util.retry import Retry
+
+from site_status import format_site_status, read_site_snapshot
 
 
 LOGGER = logging.getLogger("cf_bot")
@@ -46,12 +49,13 @@ TELEGRAM_TOKEN_PATTERN = re.compile(r"^[0-9]{8,12}:[A-Za-z0-9_-]{30,}$")
 TELEGRAM_TOKEN_IN_TEXT = re.compile(r"[0-9]{8,12}:[A-Za-z0-9_-]{30,}")
 BEARER_TOKEN_IN_TEXT = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]{20,}")
 ZONE_ID_PATTERN = re.compile(r"^[A-Fa-f0-9]{32}$")
+DEFAULT_SITE_STATE_DIR = Path(__file__).resolve().parent / ".runtime" / "site-monitor"
 
 MENU_BUTTONS = [
     ["📊 Trafic", "📡 DNS", "🍕 Status"],
     ["🌍 Țări", "🔗 Pagini", "🏠 Hosts"],
     ["📋 Sumar", "🛡️ Threats", "🖥️ Server"],
-    ["🔍 Nginx Errors", "🕵️ IP Lookup"],
+    ["🌐 Site-uri", "🔍 Nginx Errors", "🕵️ IP Lookup"],
 ]
 MAIN_MARKUP = ReplyKeyboardMarkup(MENU_BUTTONS, resize_keyboard=True)
 
@@ -94,6 +98,7 @@ class Settings:
     credentials_path: Path
     runtime_dir: Path
     nginx_error_log: Path
+    site_snapshot_path: Path = DEFAULT_SITE_STATE_DIR / "sites.tsv"
 
     @classmethod
     def load(
@@ -156,6 +161,10 @@ class Settings:
         nginx_error_log = Path(
             os.environ.get("CF_BOT_NGINX_ERROR_LOG", "/var/log/nginx/error.log")
         ).resolve()
+        site_state_dir = Path(os.environ.get("MONITOR_STATE_DIR", DEFAULT_SITE_STATE_DIR))
+        site_snapshot_path = Path(
+            os.environ.get("MONITOR_SNAPSHOT_FILE", site_state_dir / "sites.tsv")
+        ).resolve()
         return cls(
             bot_token=bot_token,
             allowed_chat_id=chat_id,
@@ -164,6 +173,7 @@ class Settings:
             credentials_path=path,
             runtime_dir=runtime_dir,
             nginx_error_log=nginx_error_log,
+            site_snapshot_path=site_snapshot_path,
         )
 
 
@@ -671,6 +681,25 @@ async def server_health(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 @authorized
+async def sites(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    settings: Settings = context.application.bot_data["settings"]
+    try:
+        snapshot = await asyncio.to_thread(read_site_snapshot, settings.site_snapshot_path)
+    except FileNotFoundError:
+        await update.effective_message.reply_text("Nu există încă rezultate pentru site-uri.")
+        return
+    except (OSError, ValueError):
+        LOGGER.warning("Site status snapshot could not be read")
+        await update.effective_message.reply_text("Rezultatele pentru site-uri nu sunt disponibile.")
+        return
+
+    await update.effective_message.reply_text(
+        format_site_status(snapshot, now=time.time()),
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+
+
+@authorized
 async def nginx_errors(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     settings: Settings = context.application.bot_data["settings"]
     try:
@@ -700,6 +729,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         "📋 Sumar": summary,
         "🛡️ Threats": threats,
         "🖥️ Server": server_health,
+        "🌐 Site-uri": sites,
         "🔍 Nginx Errors": nginx_errors,
         "🕵️ IP Lookup": ip_lookup_prompt,
     }
@@ -835,6 +865,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("server", server_health))
     application.add_handler(CommandHandler("status", status))
+    application.add_handler(CommandHandler("sites", sites))
     application.add_handler(CommandHandler("traffic", traffic))
     application.add_handler(CommandHandler("dns", dns))
     application.add_handler(CommandHandler("countries", countries))

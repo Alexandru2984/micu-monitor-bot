@@ -1,0 +1,84 @@
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+
+SNAPSHOT_MAX_BYTES = 1024 * 1024
+SNAPSHOT_MAX_AGE_SECONDS = 180
+REPORT_MAX_UNITS = 3500
+HEALTHY_CODES = {"401", "403", "429"}
+
+
+@dataclass(frozen=True)
+class SiteResult:
+    url: str
+    code: str
+
+    @property
+    def healthy(self) -> bool:
+        return self.code.startswith(("2", "3")) or self.code in HEALTHY_CODES
+
+
+@dataclass(frozen=True)
+class SiteSnapshot:
+    checked_at: int
+    results: tuple[SiteResult, ...]
+
+
+def read_site_snapshot(path: Path) -> SiteSnapshot:
+    with path.open("rb") as stream:
+        payload = stream.read(SNAPSHOT_MAX_BYTES + 1)
+    if len(payload) > SNAPSHOT_MAX_BYTES or not payload.endswith(b"\n"):
+        raise ValueError("Invalid site snapshot size or ending")
+
+    header, *rows = payload[:-1].decode("utf-8").split("\n")
+    timestamp = re.fullmatch(r"v1\t([1-9][0-9]{0,9})", header)
+    if not timestamp or not rows:
+        raise ValueError("Invalid site snapshot header")
+
+    results = {}
+    for row in rows:
+        code, _, url = row.partition("\t")
+        if (
+            not re.fullmatch(r"[0-9]{3}", code)
+            or not re.fullmatch(r"https?://[^\s/@?#]+(?:[/?#][^\s]*)?", url)
+            or not url.isprintable()
+            or len(url) > 1000
+            or url in results
+        ):
+            raise ValueError("Invalid site snapshot row")
+        results[url] = SiteResult(url, code)
+
+    return SiteSnapshot(int(timestamp[1]), tuple(results.values()))
+
+
+def format_site_status(snapshot: SiteSnapshot, *, now: float) -> str:
+    healthy = sum(result.healthy for result in snapshot.results)
+    no_response = sum(result.code == "000" for result in snapshot.results)
+    errors = len(snapshot.results) - healthy - no_response
+    checked_at = datetime.fromtimestamp(snapshot.checked_at).astimezone()
+    lines = [
+        f"🌐 Site-uri monitorizate — {len(snapshot.results)}",
+        f"✅ {healthy} OK · ❌ Erori HTTP {errors} · ⚠️ {no_response} fără răspuns",
+        f"Ultima verificare la {checked_at:%d.%m.%Y %H:%M %Z}",
+    ]
+    if not 0 <= now - snapshot.checked_at <= SNAPSHOT_MAX_AGE_SECONDS:
+        lines.append("⚠️ Datele nu sunt recente.")
+    lines.append("")
+
+    remaining = REPORT_MAX_UNITS - len("\n".join(lines).encode("utf-16-le")) // 2 - 100
+    for index, result in enumerate(sorted(snapshot.results, key=lambda item: item.healthy)):
+        if result.code == "000":
+            line = f"⚠️ {result.url} — fără răspuns HTTP"
+        else:
+            icon = "✅" if result.healthy else "❌"
+            line = f"{icon} {result.url} — HTTP {result.code}"
+        units = len(line.encode("utf-16-le")) // 2 + 1
+        if units > remaining:
+            omitted = len(snapshot.results) - index
+            lines.append(f"… Încă {omitted} în raportul Heartbeat.")
+            break
+        lines.append(line)
+        remaining -= units
+    return "\n".join(lines)

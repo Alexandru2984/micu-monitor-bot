@@ -90,7 +90,11 @@ probe_sites() {
 }
 
 save_snapshot() (
-    local temporary index
+    local temporary index mode=${MONITOR_SNAPSHOT_MODE:-0600}
+    if [[ "$mode" != 0600 && "$mode" != 0640 ]]; then
+        printf 'MONITOR_SNAPSHOT_MODE must be 0600 or 0640.\n' >&2
+        return 1
+    fi
     temporary=$(mktemp -- "$STATE_DIR/.sites.tsv.XXXXXX") || return 1
     trap 'rm -f -- "$temporary"' EXIT
     {
@@ -99,6 +103,7 @@ save_snapshot() (
             printf '%s\t%s\n' "${STATUSES[index]}" "${SITES[index]}" || return 1
         done
     } > "$temporary" || return 1
+    chmod "$mode" -- "$temporary" || return 1
     mv -fT -- "$temporary" "$STATE_DIR/sites.tsv"
 )
 

@@ -52,7 +52,7 @@ class SiteMonitorTests(unittest.TestCase):
             '''))
         curl.chmod(0o700)
 
-    def run_monitor(self, script="check_sites.sh", *, tor="200", direct="200", send_failure=False):
+    def run_monitor(self, script="check_sites.sh", *, tor="200", direct="200", send_failure=False, snapshot_mode="0600"):
         self.alerts.write_text("")
         env = dict(
             os.environ,
@@ -62,6 +62,7 @@ class SiteMonitorTests(unittest.TestCase):
             MONITOR_ENV_FILE=str(self.directory / "missing.env"),
             MONITOR_SITES_FILE=str(self.sites),
             MONITOR_STATE_DIR=str(self.directory / "state"),
+            MONITOR_SNAPSHOT_MODE=snapshot_mode,
             MONITOR_TOR_PROXY="127.0.0.1:19050",
             MONITOR_TEST_TOR=tor,
             MONITOR_TEST_DIRECT=direct,
@@ -137,6 +138,15 @@ class SiteMonitorTests(unittest.TestCase):
                 completed, messages = self.run_monitor("heartbeat.sh", direct="503")
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 self.assertIn(f"{DIRECT} — HTTP 503", messages[0])
+
+    def test_snapshot_can_be_shared_with_a_group_only(self):
+        completed, _ = self.run_monitor(snapshot_mode="0640")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(stat.S_IMODE(self.snapshot.stat().st_mode), 0o640)
+        previous = self.snapshot.read_text()
+        completed, _ = self.run_monitor(snapshot_mode="0666")
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(self.snapshot.read_text(), previous)
 
     def test_url_credentials_are_rejected_before_probing(self):
         self.sites.write_text("https://user:pass@example.com/\n")

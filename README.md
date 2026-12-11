@@ -42,9 +42,15 @@ Edit `.env` with the bot token and chat ID. This is a local Bash configuration f
 
 Run `./check_sites.sh` and `./heartbeat.sh`, or schedule them in cron. For example, run the checker every minute and the heartbeat twice an hour from an absolute path. Repeated alerts for a site have a 30-minute cooldown. A Tor probe that receives no HTTP response triggers an alert after three consecutive checks.
 
-The checker atomically replaces `sites.tsv` in the monitor state directory after each run. The file is private to the checker account. The heartbeat reuses it when the site list matches and the results are at most three minutes old. It runs its own probes when a current snapshot is unavailable.
+The checker atomically replaces `sites.tsv` in the monitor state directory after each run. The file is private to the checker account by default. The heartbeat reuses it when the site list matches and the results are at most three minutes old. It runs its own probes when a current snapshot is unavailable.
 
 Set `MONITOR_ENV_FILE`, `MONITOR_SITES_FILE`, `MONITOR_STATE_DIR` or `MONITOR_TOR_PROXY` to override the local defaults.
+
+The Telegram **Site-uri** button and `/sites` command read the saved results. The reply shows the last check time and lists affected sites first. Results older than three minutes are marked as stale. Send `/start` to refresh an existing Telegram keyboard.
+
+When the checker and bot run under the same account with the default paths, they share the snapshot automatically. If you set `MONITOR_STATE_DIR` for the checker, give the bot the same setting or point `MONITOR_SNAPSHOT_FILE` directly to the checker’s `sites.tsv` using an absolute path.
+
+For separate accounts, use a state directory owned by the checker, with a shared group and mode `2750` so new files inherit the group. Give the bot traversal access to the parent directories and set `MONITOR_SNAPSHOT_MODE=0640` in the checker environment. This gives the group read access to the snapshot while the other state files remain private.
 
 ## Tests
 
