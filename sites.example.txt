@@ -1,0 +1,2 @@
+# Add one public HTTP or HTTPS URL per line.
+https://example.com

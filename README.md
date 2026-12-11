@@ -29,6 +29,21 @@ CF_BOT_CREDENTIALS=/etc/micu-monitor-bot/credentials.json \
 
 Open the configured private Telegram chat and send `/start`. Run one polling instance per bot token. The alert job runs every five minutes and the PDF report runs at 07:00 Europe/Bucharest.
 
+## Website checks
+
+The Bash scripts can send availability alerts and heartbeat reports to a Telegram chat. They run independently of the Python bot. They require Bash 5, curl, `flock`, and the usual Linux core utilities.
+
+```bash
+install -m 0600 .env.example .env
+cp sites.example.txt sites.local.txt
+```
+
+Edit `.env` with the bot token and chat ID. This is a local Bash configuration file. List your URLs in `sites.local.txt`, one per line. Blank lines and lines that start with `#` are skipped. Use URLs that are safe to include in Telegram messages. The scripts validate HTTPS certificates by default. For `.onion` URLs, they use the local Tor SOCKS listener and resolve the hostname through Tor.
+
+Run `./check_sites.sh` and `./heartbeat.sh`, or schedule them in cron. For example, run the checker every minute and the heartbeat twice an hour from an absolute path. Repeated alerts for a site have a 30-minute cooldown. A Tor probe that receives no HTTP response triggers an alert after three consecutive checks. The heartbeat reports what it observed during its own run.
+
+Set `MONITOR_ENV_FILE`, `MONITOR_SITES_FILE`, `MONITOR_STATE_DIR` or `MONITOR_TOR_PROXY` to override the local defaults.
+
 ## Tests
 
 ```bash

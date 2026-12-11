@@ -1,0 +1,113 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+
+DIRECT = "https://example.com"
+ONION = f"http://{'a' * 56}.onion"
+ROOT = Path(__file__).resolve().parent
+
+
+class SiteMonitorTests(unittest.TestCase):
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        self.directory = Path(fixture.name)
+        self.alerts = self.directory / "alerts.jsonl"
+        self.sites = self.directory / "sites.txt"
+        self.sites.write_text(f"# Test URLs\n{DIRECT}\n{ONION}\n{ONION}\n")
+        curl = self.directory / "curl"
+        curl.write_text(textwrap.dedent('''\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import sys
+
+            args = sys.argv[1:]
+            if '--config' in args:
+                assert all('synthetic' not in arg for arg in args)
+                config = [json.loads(line.split(' = ', 1)[1]) for line in sys.stdin]
+                assert config[0].endswith('/bot1:synthetic/sendMessage')
+                assert config[1] == 'chat_id=42'
+                if os.environ['MONITOR_TEST_SEND_FAILURE'] == '1':
+                    sys.exit(22)
+                with open(os.environ['MONITOR_TEST_ALERTS'], 'a') as stream:
+                    stream.write(json.dumps(config[2].removeprefix('text=')) + '\\n')
+            else:
+                via_tor = args[-1].endswith('.onion')
+                assert ('--socks5-hostname' in args) == via_tor
+                if via_tor:
+                    assert args[args.index('--socks5-hostname') + 1] == '127.0.0.1:19050'
+                status = os.environ['MONITOR_TEST_TOR' if via_tor else 'MONITOR_TEST_DIRECT']
+                print(status, end='')
+                if status == '000':
+                    sys.exit(28)
+            '''))
+        curl.chmod(0o700)
+
+    def run_monitor(self, script="check_sites.sh", *, tor="200", direct="200", send_failure=False):
+        self.alerts.write_text("")
+        env = dict(
+            os.environ,
+            PATH=f"{self.directory}:{os.environ['PATH']}",
+            BOT_TOKEN="1:synthetic",
+            CHAT_ID="42",
+            MONITOR_ENV_FILE=str(self.directory / "missing.env"),
+            MONITOR_SITES_FILE=str(self.sites),
+            MONITOR_STATE_DIR=str(self.directory / "state"),
+            MONITOR_TOR_PROXY="127.0.0.1:19050",
+            MONITOR_TEST_TOR=tor,
+            MONITOR_TEST_DIRECT=direct,
+            MONITOR_TEST_ALERTS=str(self.alerts),
+            MONITOR_TEST_SEND_FAILURE=str(int(send_failure)),
+        )
+        completed = subprocess.run(
+            ["bash", str(ROOT / script)], env=env, capture_output=True, text=True, timeout=15,
+        )
+        messages = [json.loads(line) for line in self.alerts.read_text().splitlines()]
+        return completed, messages
+
+    def test_tor_failure_requires_three_consecutive_checks(self):
+        for result in ("000", "000", "200", "000", "000"):
+            completed, messages = self.run_monitor(tor=result)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(messages, [])
+        completed, messages = self.run_monitor(tor="000")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(len(messages), 1)
+        self.assertIn(ONION, messages[0])
+        self.assertIn("three consecutive checks", messages[0])
+        self.assertEqual(self.run_monitor(tor="000")[1], [])
+
+    def test_telegram_failure_retries_without_waiting_for_cooldown(self):
+        completed, messages = self.run_monitor(direct="503", send_failure=True)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(messages, [])
+        completed, messages = self.run_monitor(direct="503")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("HTTP 503", messages[0])
+        self.assertEqual(self.run_monitor(direct="503")[1], [])
+
+    def test_heartbeat_reports_distinct_sites_and_transport_failure(self):
+        completed, messages = self.run_monitor("heartbeat.sh", tor="000")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(len(messages), 1)
+        self.assertIn(f"{DIRECT} — HTTP 200", messages[0])
+        self.assertIn(f"{ONION} — no HTTP response", messages[0])
+        self.assertEqual(messages[0].count(ONION), 1)
+
+    def test_url_credentials_are_rejected_before_probing(self):
+        self.sites.write_text("https://user:pass@example.com/\n")
+        completed, messages = self.run_monitor()
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertIn("omit credentials", completed.stderr)
+        self.assertEqual(messages, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
