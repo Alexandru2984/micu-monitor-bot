@@ -875,37 +875,47 @@ async def check_monitor_watchdog(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def check_alerts(context: ContextTypes.DEFAULT_TYPE) -> None:
-    client: CloudflareClient = context.application.bot_data["cloudflare"]
-    settings: Settings = context.application.bot_data["settings"]
+    state = context.application.bot_data
+    client: CloudflareClient = state["cloudflare"]
+    settings: Settings = state["settings"]
     try:
-        _, requests_per_hour = await asyncio.to_thread(client.traffic, 6)
-        if len(requests_per_hour) >= 2:
+        hours, requests_per_hour = await asyncio.to_thread(client.traffic, 6)
+        if len(hours) == len(requests_per_hour) >= 2:
             current = requests_per_hour[-1]
             average = sum(requests_per_hour[:-1]) / len(requests_per_hour[:-1])
-            alert_key = (datetime.datetime.now(datetime.UTC).hour, current)
-            if current > average * 3 and current > 50 and context.application.bot_data.get("last_spike") != alert_key:
-                context.application.bot_data["last_spike"] = alert_key
+            hour = hours[-1]
+            if current > average * 3 and current > 50 and state.get("last_spike") != hour:
                 await context.bot.send_message(
                     chat_id=settings.allowed_chat_id,
                     text=f"Spike detectat: {current} request-uri/oră (medie {int(average)}).",
                 )
+                state["last_spike"] = hour
+    except (KeyError, TypeError, ValueError, UpstreamError, requests.RequestException, TelegramError) as error:
+        LOGGER.warning("Cloudflare traffic alert check failed with %s", type(error).__name__)
 
+    try:
         errors = await asyncio.to_thread(client.recent_server_errors)
-        if errors:
-            item = errors[0]
+        active = {}
+        for item in errors:
             dimensions = item.get("dimensions") if isinstance(item.get("dimensions"), dict) else {}
             status_code = safe_label(dimensions.get("edgeResponseStatus", "5xx"), 8)
             host = safe_label(dimensions.get("clientRequestHTTPHost", "unknown"))
             path = safe_label(dimensions.get("clientRequestPath", "unknown"))
-            alert_key = (status_code, host, path)
-            if context.application.bot_data.get("last_5xx") != alert_key:
-                context.application.bot_data["last_5xx"] = alert_key
-                await context.bot.send_message(
-                    chat_id=settings.allowed_chat_id,
-                    text=f"Eroare {status_code} detectată.\nHost: {host}\nPath: {path}",
-                )
-    except (ValueError, UpstreamError, requests.RequestException):
-        LOGGER.warning("Scheduled alert check failed")
+            active[status_code, host, path] = None
+
+        notified = state.get("notified_5xx", set()) & active.keys()
+        state["notified_5xx"] = notified
+        pending = [group for group in active if group not in notified]
+        if pending:
+            lines = [f"HTTP {code} — {host} {path}" for code, host, path in pending]
+            await context.bot.send_message(
+                chat_id=settings.allowed_chat_id,
+                text="Erori 5xx detectate de Cloudflare\n\n" + "\n".join(lines),
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            state["notified_5xx"] = set(active)
+    except (ValueError, UpstreamError, requests.RequestException, TelegramError) as error:
+        LOGGER.warning("Cloudflare 5xx alert check failed with %s", type(error).__name__)
 
 
 async def send_daily_report(context: ContextTypes.DEFAULT_TYPE) -> None:

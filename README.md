@@ -29,6 +29,8 @@ CF_BOT_CREDENTIALS=/etc/micu-monitor-bot/credentials.json \
 
 Open the configured private Telegram chat and send `/start`. Run one polling instance per bot token. The alert job runs every five minutes and the PDF report runs at 07:00 Europe/Bucharest.
 
+A traffic spike is reported once per Cloudflare hour. Newly observed 5xx groups are summarized in one Telegram message. A group can alert again after it leaves the recent Cloudflare results and reappears. Both checks can retry after failed Telegram delivery while the condition still applies.
+
 ## Website checks
 
 The Bash scripts can send availability alerts and heartbeat reports to a Telegram chat. They run independently of the Python bot. They require Bash 5, curl, `flock`, the usual Linux core utilities, and Python 3 with the standard `sqlite3` module for the checker.
