@@ -58,12 +58,13 @@ TELEGRAM_TOKEN_IN_TEXT = re.compile(r"[0-9]{8,12}:[A-Za-z0-9_-]{30,}")
 BEARER_TOKEN_IN_TEXT = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]{20,}")
 ZONE_ID_PATTERN = re.compile(r"^[A-Fa-f0-9]{32}$")
 DEFAULT_SITE_STATE_DIR = Path(__file__).resolve().parent / ".runtime" / "site-monitor"
+SITE_PROBLEMS_BUTTON = "⚠️ Probleme"
 
 MENU_BUTTONS = [
     ["📊 Trafic", "📡 DNS", "🍕 Status"],
     ["🌍 Țări", "🔗 Pagini", "🏠 Hosts"],
     ["📋 Sumar", "🛡️ Threats", "🖥️ Server"],
-    ["🌐 Site-uri", "🕓 Incidente"],
+    ["🌐 Site-uri", SITE_PROBLEMS_BUTTON, "🕓 Incidente"],
     ["🔍 Nginx Errors", "🕵️ IP Lookup"],
 ]
 MAIN_MARKUP = ReplyKeyboardMarkup(MENU_BUTTONS, resize_keyboard=True)
@@ -696,6 +697,14 @@ async def server_health(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 @authorized
 async def sites(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    args = context.args or []
+    hostname = args[0] if args else ""
+    if len(args) > 1 or len(hostname) > 253 or (hostname and not hostname.isprintable()):
+        await update.effective_message.reply_text("Folosește /sites, /sites probleme sau /sites nume-site.")
+        return
+    problems_only = (
+        update.effective_message.text == SITE_PROBLEMS_BUTTON or hostname.casefold() == "probleme"
+    )
     settings: Settings = context.application.bot_data["settings"]
     try:
         snapshot = await asyncio.to_thread(read_site_snapshot, settings.site_snapshot_path)
@@ -716,7 +725,9 @@ async def sites(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         LOGGER.warning("Active incidents could not be read")
 
     await update.effective_message.reply_text(
-        format_site_status(snapshot, now=time.time(), active_since=active_since),
+        format_site_status(
+            snapshot, now=time.time(), active_since=active_since, hostname=hostname, problems_only=problems_only,
+        ),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 
@@ -780,6 +791,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         "🛡️ Threats": threats,
         "🖥️ Server": server_health,
         "🌐 Site-uri": sites,
+        SITE_PROBLEMS_BUTTON: sites,
         "🕓 Incidente": incidents,
         "🔍 Nginx Errors": nginx_errors,
         "🕵️ IP Lookup": ip_lookup_prompt,

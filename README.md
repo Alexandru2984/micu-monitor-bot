@@ -50,6 +50,8 @@ Set `MONITOR_ENV_FILE`, `MONITOR_SITES_FILE`, `MONITOR_STATE_DIR` or `MONITOR_TO
 
 The Telegram **Site-uri** button and `/sites` command read the saved results. The reply shows the last check time and lists affected sites first. Results older than three minutes are marked as stale. Send `/start` to refresh an existing Telegram keyboard.
 
+Use **Probleme** or `/sites probleme` to see checks with HTTP errors or no response, including Tor probes still waiting for confirmation. Use `/sites example.com` to find monitored sites by hostname. These filters use the latest saved check.
+
 The **Incidente** button opens active incidents and recent recoveries. Use `/incidents 24h`, `/incidents 7d` or `/incidents 30d` to change the history window. Active incidents show the duration observed as of the latest recorded check. Sites removed from the list are labeled as removed. The site overview also shows the observed duration alongside active incidents.
 
 When the checker and bot run under the same account with the default paths, they share the snapshot automatically. If you set `MONITOR_STATE_DIR` for the checker, give the bot the same setting or point `MONITOR_SNAPSHOT_FILE` directly to the checker’s `sites.tsv` using an absolute path.

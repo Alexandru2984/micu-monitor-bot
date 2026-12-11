@@ -79,7 +79,7 @@ class SiteCommandTests(unittest.IsolatedAsyncioTestCase):
             site_snapshot_path=self.snapshot,
             incident_database_path=self.snapshot.with_name(INCIDENT_DB),
         )
-        self.context = SimpleNamespace(application=SimpleNamespace(bot_data={"settings": settings}))
+        self.context = SimpleNamespace(application=SimpleNamespace(bot_data={"settings": settings}), args=None)
         self.update = SimpleNamespace(
             effective_chat=SimpleNamespace(id=1234, type="private"),
             effective_user=SimpleNamespace(id=1234),
@@ -93,6 +93,33 @@ class SiteCommandTests(unittest.IsolatedAsyncioTestCase):
         response = self.update.effective_message.reply_text.await_args
         self.assertIn("https://example.com — HTTP 200", response.args[0])
         self.assertTrue(response.kwargs["link_preview_options"].is_disabled)
+
+    async def test_problems_button_and_case_insensitive_hostname_filter(self):
+        self.snapshot.write_text(
+            f"v1\t{int(time.time()) - 260}\n"
+            "200\thttps://api.example.com\n"
+            "503\thttps://broken.example.com\n"
+            "000\thttps://timeout.example.org\n"
+        )
+        self.update.effective_message.text = bot.SITE_PROBLEMS_BUTTON
+        await bot.handle_text(self.update, self.context)
+        reply = self.update.effective_message.reply_text
+        message = reply.await_args.args[0]
+        self.assertIn("Verificări cu probleme — 2", message)
+        self.assertIn("broken.example.com", message)
+        self.assertIn("timeout.example.org", message)
+        self.assertNotIn("api.example.com", message)
+        self.assertIn("Datele nu sunt recente", message)
+
+        self.update.effective_message.text = "/sites API.EXAMPLE"
+        self.context.args = ["API.EXAMPLE"]
+        await bot.sites(self.update, self.context)
+        self.assertIn("api.example.com", reply.await_args.args[0])
+        self.assertNotIn("broken.example.com", reply.await_args.args[0])
+
+        self.context.args = ["missing.example.com"]
+        await bot.sites(self.update, self.context)
+        self.assertIn("Niciun site găsit", reply.await_args.args[0])
 
     async def test_sites_displays_duration_as_of_snapshot_time(self):
         checked_at = int(time.time()) - 260

@@ -21,9 +21,12 @@ class SiteResult:
         return self.code.startswith(("2", "3")) or self.code in HEALTHY_CODES
 
     @property
+    def authority(self) -> str:
+        return re.split(r"[/#?]", self.url.split("://", 1)[1], maxsplit=1)[0]
+
+    @property
     def via_tor(self) -> bool:
-        authority = re.split(r"[/#?]", self.url.split("://", 1)[1], maxsplit=1)[0]
-        return authority.split(":", 1)[0].lower().endswith(".onion")
+        return self.authority.split(":", 1)[0].lower().endswith(".onion")
 
 
 @dataclass(frozen=True)
@@ -103,19 +106,36 @@ def site_status_row(result: SiteResult, checked_at: int, active_since: Mapping[s
 
 def format_site_status(
     snapshot: SiteSnapshot, *, now: float, active_since: Mapping[str, int] | None = None,
+    hostname: str = "", problems_only: bool = False,
 ) -> str:
-    healthy = sum(result.healthy for result in snapshot.results)
-    no_response = sum(result.code == "000" for result in snapshot.results)
-    errors = len(snapshot.results) - healthy - no_response
+    results = snapshot.results
+    heading = "🌐 Site-uri monitorizate"
+    empty_message = ""
+    if problems_only:
+        results = tuple(result for result in results if not result.healthy)
+        heading = "⚠️ Verificări cu probleme"
+        empty_message = "Nicio problemă la ultima verificare."
+    elif hostname:
+        term = hostname.casefold()
+        results = tuple(result for result in results if term in result.authority.casefold())
+        heading = f"🌐 Site-uri care conțin «{hostname}»"
+        empty_message = "Niciun site găsit."
+
+    healthy = sum(result.healthy for result in results)
+    no_response = sum(result.code == "000" for result in results)
+    errors = len(results) - healthy - no_response
     checked_at = datetime.fromtimestamp(snapshot.checked_at).astimezone()
     lines = [
-        f"🌐 Site-uri monitorizate — {len(snapshot.results)}",
+        f"{heading} — {len(results)}",
         f"✅ {healthy} OK · ❌ Erori HTTP {errors} · ⚠️ {no_response} fără răspuns",
         f"Ultima verificare la {checked_at:%d.%m.%Y %H:%M %Z}",
     ]
     if not 0 <= now - snapshot.checked_at <= SNAPSHOT_MAX_AGE_SECONDS:
         lines.append("⚠️ Datele nu sunt recente.")
+    if not results and empty_message:
+        lines.append(empty_message)
+        return "\n".join(lines)
     starts = active_since or {}
-    ordered = sorted(snapshot.results, key=lambda item: item.healthy)
+    ordered = sorted(results, key=lambda item: item.healthy)
     rows = (site_status_row(result, snapshot.checked_at, starts) for result in ordered)
     return bounded_report(lines, rows, total=len(ordered), remainder="în raportul Heartbeat")
