@@ -115,6 +115,8 @@ class Settings:
     incident_database_path: Path = DEFAULT_SITE_STATE_DIR / INCIDENT_DB
     watchdog_threshold: int = 0
     watchdog_state_path: Path | None = None
+    snapshot_max_age_seconds: int = SNAPSHOT_MAX_AGE_SECONDS
+    self_ips: tuple[str, ...] = ()
 
     @classmethod
     def load(
@@ -187,6 +189,24 @@ class Settings:
         threshold = os.environ.get("MONITOR_WATCHDOG_SECONDS", "0")
         if not re.fullmatch(r"[0-9]{1,9}", threshold):
             raise ConfigurationError("MONITOR_WATCHDOG_SECONDS must be a non-negative integer")
+        max_age_raw = os.environ.get("MONITOR_SNAPSHOT_MAX_AGE_SECONDS", str(SNAPSHOT_MAX_AGE_SECONDS))
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", max_age_raw) or not 60 <= int(max_age_raw) <= 86400:
+            raise ConfigurationError("MONITOR_SNAPSHOT_MAX_AGE_SECONDS must be between 60 and 86400")
+        self_ips_raw = os.environ.get("CF_BOT_SELF_IPS", "").strip()
+        parsed_self_ips: list[str] = []
+        if self_ips_raw:
+            for token in self_ips_raw.split(","):
+                item = token.strip()
+                if not item:
+                    continue
+                try:
+                    addr = ipaddress.ip_address(item)
+                except ValueError as exc:
+                    raise ConfigurationError("CF_BOT_SELF_IPS contains an invalid IP address") from exc
+                if not addr.is_global:
+                    raise ConfigurationError("CF_BOT_SELF_IPS must contain only public IP addresses")
+                if addr.compressed not in parsed_self_ips:
+                    parsed_self_ips.append(addr.compressed)
         state_directory = os.environ.get("STATE_DIRECTORY", "").partition(":")[0]
         watchdog_directory = Path(state_directory) if state_directory else runtime_dir
         watchdog_state_path = Path(os.environ.get(
@@ -206,6 +226,8 @@ class Settings:
             incident_database_path=incident_database_path,
             watchdog_threshold=int(threshold),
             watchdog_state_path=watchdog_state_path,
+            snapshot_max_age_seconds=int(max_age_raw),
+            self_ips=tuple(parsed_self_ips),
         )
 
 
@@ -251,6 +273,7 @@ def safe_label(value: Any, limit: int = MAX_LABEL_CHARACTERS) -> str:
 class CloudflareClient:
     def __init__(self, settings: Settings, session: requests.Session | None = None):
         self.zone_id = settings.cloudflare_zone_id
+        self.self_ips: tuple[str, ...] = tuple(getattr(settings, "self_ips", ()))
         self.session = session or build_http_session()
         self.headers = {
             "Authorization": f"Bearer {settings.cloudflare_api_token}",
@@ -327,12 +350,82 @@ class CloudflareClient:
         counts = [max(0, int(item["count"])) for item in groups]
         return times, counts
 
+    def traffic_split(
+        self, hours: int = 24
+    ) -> tuple[list[datetime.datetime], list[int], list[int], list[int]]:
+        if not self.self_ips:
+            times, total = self.traffic(hours)
+            return times, total, list(total), [0] * len(total)
+        since, until = self.window(hours)
+        query = """
+        query ($zoneTag: string, $since: Time, $until: Time, $selfIps: [string!]) {
+          viewer { zones(filter: {zoneTag: $zoneTag}) {
+            extHourly: httpRequestsAdaptiveGroups(limit: 1000,
+              orderBy: [datetimeHour_ASC],
+              filter: {datetime_geq: $since, datetime_lt: $until, clientIP_notin: $selfIps}) {
+              dimensions { datetimeHour }
+              count
+            }
+            selfHourly: httpRequestsAdaptiveGroups(limit: 1000,
+              orderBy: [datetimeHour_ASC],
+              filter: {datetime_geq: $since, datetime_lt: $until, clientIP_in: $selfIps}) {
+              dimensions { datetimeHour }
+              count
+            }
+          }}
+        }
+        """
+        variables = {**self._variables(since, until), "selfIps": list(self.self_ips)}
+        zone = self.query(query, variables)
+        ext_map: dict[datetime.datetime, int] = {}
+        self_map: dict[datetime.datetime, int] = {}
+        for item in self._groups(zone.get("extHourly", [])):
+            dt = datetime.datetime.strptime(item["dimensions"]["datetimeHour"], "%Y-%m-%dT%H:%M:%SZ")
+            ext_map[dt] = ext_map.get(dt, 0) + max(0, int(item["count"]))
+        for item in self._groups(zone.get("selfHourly", [])):
+            dt = datetime.datetime.strptime(item["dimensions"]["datetimeHour"], "%Y-%m-%dT%H:%M:%SZ")
+            self_map[dt] = self_map.get(dt, 0) + max(0, int(item["count"]))
+        times = sorted(set(ext_map) | set(self_map))
+        ext_counts = [ext_map.get(dt, 0) for dt in times]
+        self_counts = [self_map.get(dt, 0) for dt in times]
+        total_counts = [e + s for e, s in zip(ext_counts, self_counts)]
+        return times, total_counts, ext_counts, self_counts
+
+    def traffic_totals(self, hours: int = 24) -> tuple[int, int, int]:
+        if not self.self_ips:
+            _, total = self.traffic(hours)
+            s = sum(total)
+            return s, s, 0
+        since, until = self.window(hours)
+        query = """
+        query ($zoneTag: string, $since: Time, $until: Time, $selfIps: [string!]) {
+          viewer { zones(filter: {zoneTag: $zoneTag}) {
+            extTotal: httpRequestsAdaptiveGroups(limit: 1,
+              filter: {datetime_geq: $since, datetime_lt: $until, clientIP_notin: $selfIps}) {
+              count
+            }
+            selfTotal: httpRequestsAdaptiveGroups(limit: 1,
+              filter: {datetime_geq: $since, datetime_lt: $until, clientIP_in: $selfIps}) {
+              count
+            }
+          }}
+        }
+        """
+        variables = {**self._variables(since, until), "selfIps": list(self.self_ips)}
+        zone = self.query(query, variables)
+        ext_groups = self._groups(zone.get("extTotal", []))
+        self_groups = self._groups(zone.get("selfTotal", []))
+        ext_total = sum(max(0, int(item["count"])) for item in ext_groups)
+        self_total = sum(max(0, int(item["count"])) for item in self_groups)
+        return ext_total + self_total, ext_total, self_total
+
     def grouped_metric(
         self,
         dimension: str,
         hours: int = 24,
         *,
         limit: int = 10,
+        scope: str = "all",
     ) -> tuple[list[str], list[int]]:
         allowed_dimensions = {
             "clientCountryName",
@@ -342,20 +435,29 @@ class CloudflareClient:
         }
         if dimension not in allowed_dimensions:
             raise ValueError("Unsupported Cloudflare dimension")
+        if scope not in ("all", "external", "self"):
+            raise ValueError("Unsupported Cloudflare traffic scope")
         since, until = self.window(hours)
+        variables: dict[str, Any] = self._variables(since, until)
+        extra_decl = ""
+        extra_filter = ""
+        if scope != "all" and self.self_ips:
+            extra_decl = ", $selfIps: [string!]"
+            variables["selfIps"] = list(self.self_ips)
+            extra_filter = ", clientIP_notin: $selfIps" if scope == "external" else ", clientIP_in: $selfIps"
         query = f"""
-        query ($zoneTag: string, $since: Time, $until: Time) {{
+        query ($zoneTag: string, $since: Time, $until: Time{extra_decl}) {{
           viewer {{ zones(filter: {{zoneTag: $zoneTag}}) {{
             httpRequestsAdaptiveGroups(limit: 1000,
               orderBy: [count_DESC],
-              filter: {{datetime_geq: $since, datetime_lt: $until}}) {{
+              filter: {{datetime_geq: $since, datetime_lt: $until{extra_filter}}}) {{
               dimensions {{ {dimension} }}
               count
             }}
           }}}}
         }}
         """
-        groups = self.query(query, self._variables(since, until)).get("httpRequestsAdaptiveGroups", [])
+        groups = self.query(query, variables).get("httpRequestsAdaptiveGroups", [])
         totals: dict[str, int] = {}
         for item in self._groups(groups):
             label = safe_label(item["dimensions"].get(dimension, "unknown"))
@@ -462,6 +564,7 @@ def create_plot(
     is_bar: bool = False,
     is_pie: bool = False,
     color: str = "#00FFFF",
+    series: list[tuple[str, list[int], str]] | None = None,
 ) -> None:
     if not x or len(x) != len(y) or len(x) > 1000:
         raise ValueError("Plot data is empty or invalid")
@@ -481,6 +584,14 @@ def create_plot(
                     ha="center",
                     fontsize=9,
                 )
+        elif series:
+            for label, values, line_color in series:
+                if len(values) != len(x):
+                    raise ValueError("Series length mismatch")
+                axis.plot(x, values, marker="o", linestyle="-", color=line_color, linewidth=2, label=label)
+                axis.fill_between(x, values, alpha=0.12, color=line_color)
+            axis.xaxis.set_major_formatter(DateFormatter("%H:%M"))
+            axis.legend(loc="upper right")
         else:
             axis.plot(x, y, marker="o", linestyle="-", color=color, linewidth=2)
             axis.fill_between(x, y, alpha=0.2, color=color)
@@ -585,19 +696,62 @@ async def send_chart(
         LOGGER.warning("Chart operation failed: %s", operation)
 
 
+def _has_self_ips(client: Any) -> bool:
+    ips = getattr(client, "self_ips", ())
+    return isinstance(ips, (tuple, list)) and bool(ips)
+
+
 @authorized
 async def traffic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     client: CloudflareClient = context.application.bot_data["cloudflare"]
-    await send_chart(
-        update,
-        context,
-        operation="traffic",
-        loading_text="Generez graficul de trafic...",
-        fetch=client.traffic,
-        title="Trafic HTTP - ultimele 24h",
-        ylabel="Request-uri",
-        caption="Trafic HTTP în ultimele 24h",
-    )
+    if not _has_self_ips(client):
+        await send_chart(
+            update,
+            context,
+            operation="traffic",
+            loading_text="Generez graficul de trafic...",
+            fetch=client.traffic,
+            title="Trafic HTTP - ultimele 24h",
+            ylabel="Request-uri",
+            caption="Trafic HTTP în ultimele 24h",
+        )
+        return
+
+    status_message = await update.effective_message.reply_text("Generez graficul de trafic...")
+    settings: Settings = context.application.bot_data["settings"]
+    plot_lock: asyncio.Lock = context.application.bot_data["plot_lock"]
+    try:
+        times, total_counts, ext_counts, self_counts = await asyncio.to_thread(client.traffic_split, 24)
+        if not times:
+            await status_message.edit_text("Nu există date pentru intervalul cerut.")
+            return
+        with tempfile.TemporaryDirectory(prefix="chart-", dir=settings.runtime_dir) as temp_dir:
+            path = Path(temp_dir) / "chart.png"
+            series = [
+                ("Total", total_counts, "#00BFFF"),
+                ("Extern", ext_counts, "#32CD32"),
+                ("Monitorizare proprie", self_counts, "#FFA500"),
+            ]
+            async with plot_lock:
+                await asyncio.to_thread(
+                    create_plot,
+                    times,
+                    total_counts,
+                    "Trafic HTTP (Total vs Extern vs Propriu) - 24h",
+                    "Request-uri",
+                    path,
+                    series=series,
+                )
+            caption = (
+                f"Trafic HTTP (24h) — Total: {sum(total_counts):,} | "
+                f"Extern: {sum(ext_counts):,} | Propriu: {sum(self_counts):,}"
+            )
+            with path.open("rb") as photo:
+                await update.effective_message.reply_photo(photo=photo, caption=caption)
+        await status_message.delete()
+    except (OSError, ValueError, UpstreamError, requests.RequestException):
+        await status_message.edit_text("Operația nu a putut fi finalizată. Încearcă din nou.")
+        LOGGER.warning("Chart operation failed: traffic")
 
 
 @authorized
@@ -624,19 +778,33 @@ async def grouped_chart(
     title: str,
     caption: str,
     *,
+    is_bar: bool = True,
     is_pie: bool = False,
     color: str = "#FFD700",
 ) -> None:
     client: CloudflareClient = context.application.bot_data["cloudflare"]
+    has_self = _has_self_ips(client)
+    scope = "external" if has_self else "all"
+    effective_title = f"{title} (extern)" if has_self else title
+    effective_caption = caption
+    if has_self:
+        try:
+            total_24h, ext_24h, self_24h = await asyncio.to_thread(client.traffic_totals, 24)
+            effective_caption = (
+                f"{caption} (extern)\n"
+                f"Extern: {ext_24h:,} | Propriu: {self_24h:,} | Total: {total_24h:,}"
+            )
+        except (ValueError, UpstreamError, requests.RequestException):
+            effective_caption = f"{caption} (extern)"
     await send_chart(
         update,
         context,
         operation=operation,
         loading_text="Pregătesc datele...",
-        fetch=lambda: client.grouped_metric(dimension),
-        title=title,
+        fetch=lambda: client.grouped_metric(dimension, scope=scope),
+        title=effective_title,
         ylabel="Request-uri",
-        caption=caption,
+        caption=effective_caption,
         is_bar=not is_pie,
         is_pie=is_pie,
         color=color,
@@ -684,6 +852,25 @@ async def summary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     client: CloudflareClient = context.application.bot_data["cloudflare"]
     message = await update.effective_message.reply_text("Pregătesc sumarul...")
     try:
+        if _has_self_ips(client):
+            _, total_24, ext_24, self_24 = await asyncio.to_thread(client.traffic_split, 24)
+            _, total_48, ext_48, _ = await asyncio.to_thread(client.traffic_split, 48)
+            prev_ext = ext_48[: max(0, len(ext_48) - len(ext_24))]
+            prev_total = total_48[: max(0, len(total_48) - len(total_24))]
+            cur_total, cur_ext, cur_self = sum(total_24), sum(ext_24), sum(self_24)
+            prev_ext_sum = sum(prev_ext)
+            prev_total_sum = sum(prev_total)
+            ext_change = ((cur_ext - prev_ext_sum) / prev_ext_sum * 100) if prev_ext_sum else 0.0
+            total_change = ((cur_total - prev_total_sum) / prev_total_sum * 100) if prev_total_sum else 0.0
+            self_pct = (cur_self / cur_total * 100) if cur_total else 0.0
+            await message.edit_text(
+                "Sumar Cloudflare\n\n"
+                f"Trafic HTTP total (24h): {cur_total:,} ({total_change:+.1f}%)\n"
+                f"Trafic extern (24h): {cur_ext:,} ({ext_change:+.1f}%)\n"
+                f"Monitorizare proprie (24h): {cur_self:,} ({self_pct:.1f}%)\n"
+                "Status: online"
+            )
+            return
         _, current = await asyncio.to_thread(client.traffic, 24)
         _, previous_window = await asyncio.to_thread(client.traffic, 48)
         previous = previous_window[: max(0, len(previous_window) - len(current))]
@@ -745,7 +932,12 @@ async def sites(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     await update.effective_message.reply_text(
         format_site_status(
-            snapshot, now=time.time(), active_since=active_since, hostname=hostname, problems_only=problems_only,
+            snapshot,
+            now=time.time(),
+            active_since=active_since,
+            hostname=hostname,
+            problems_only=problems_only,
+            max_age_seconds=getattr(settings, "snapshot_max_age_seconds", SNAPSHOT_MAX_AGE_SECONDS),
         ),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
@@ -882,7 +1074,12 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE) -> None:
     client: CloudflareClient = state["cloudflare"]
     settings: Settings = state["settings"]
     try:
-        hours, requests_per_hour = await asyncio.to_thread(client.traffic, 6)
+        if _has_self_ips(client):
+            hours, _, requests_per_hour, _ = await asyncio.to_thread(client.traffic_split, 6)
+            spike_label = "Spike trafic extern detectat"
+        else:
+            hours, requests_per_hour = await asyncio.to_thread(client.traffic, 6)
+            spike_label = "Spike detectat"
         if len(hours) == len(requests_per_hour) >= 2:
             current = requests_per_hour[-1]
             average = sum(requests_per_hour[:-1]) / len(requests_per_hour[:-1])
@@ -890,7 +1087,7 @@ async def check_alerts(context: ContextTypes.DEFAULT_TYPE) -> None:
             if current > average * 3 and current > 50 and state.get("last_spike") != hour:
                 await context.bot.send_message(
                     chat_id=settings.allowed_chat_id,
-                    text=f"Spike detectat: {current} request-uri/oră (medie {int(average)}).",
+                    text=f"{spike_label}: {current} request-uri/oră (medie {int(average)}).",
                 )
                 state["last_spike"] = hour
     except (KeyError, TypeError, ValueError, UpstreamError, requests.RequestException, TelegramError) as error:
@@ -925,18 +1122,37 @@ async def send_daily_report(context: ContextTypes.DEFAULT_TYPE) -> None:
     client: CloudflareClient = context.application.bot_data["cloudflare"]
     settings: Settings = context.application.bot_data["settings"]
     plot_lock: asyncio.Lock = context.application.bot_data["plot_lock"]
+    has_self = _has_self_ips(client)
+    scope = "external" if has_self else "all"
     try:
+        summary_lines: list[str] = []
+        if has_self:
+            times, total_c, ext_c, self_c = await asyncio.to_thread(client.traffic_split, 24)
+            traffic_series = [
+                ("Total", total_c, "#00BFFF"),
+                ("Extern", ext_c, "#32CD32"),
+                ("Monitorizare proprie", self_c, "#FFA500"),
+            ]
+            summary_lines = [
+                f"Total (24h): {sum(total_c):,} requests",
+                f"External (24h): {sum(ext_c):,} requests",
+                f"Self-monitoring (24h): {sum(self_c):,} requests",
+            ]
+            traffic_item = ("Trafic (Total vs Extern vs Propriu)", (times, total_c), False, False, traffic_series)
+        else:
+            traffic_item = ("Trafic", await asyncio.to_thread(client.traffic), False, False, None)
+        suffix = " (extern)" if has_self else ""
         datasets = [
-            ("Trafic", await asyncio.to_thread(client.traffic), False, False),
-            ("Status", await asyncio.to_thread(client.grouped_metric, "edgeResponseStatus"), False, True),
-            ("Pagini", await asyncio.to_thread(client.grouped_metric, "clientRequestPath"), True, False),
-            ("Hosts", await asyncio.to_thread(client.grouped_metric, "clientRequestHTTPHost"), True, False),
+            traffic_item,
+            (f"Status{suffix}", await asyncio.to_thread(client.grouped_metric, "edgeResponseStatus", scope=scope), False, True, None),
+            (f"Pagini{suffix}", await asyncio.to_thread(client.grouped_metric, "clientRequestPath", scope=scope), True, False, None),
+            (f"Hosts{suffix}", await asyncio.to_thread(client.grouped_metric, "clientRequestHTTPHost", scope=scope), True, False, None),
         ]
         with tempfile.TemporaryDirectory(prefix="report-", dir=settings.runtime_dir) as temp_dir:
             temp_path = Path(temp_dir)
             images: list[Path] = []
             async with plot_lock:
-                for index, (name, data, is_bar, is_pie) in enumerate(datasets):
+                for index, (name, data, is_bar, is_pie, series) in enumerate(datasets):
                     x, y = data
                     image = temp_path / f"chart-{index}.png"
                     await asyncio.to_thread(
@@ -948,6 +1164,7 @@ async def send_daily_report(context: ContextTypes.DEFAULT_TYPE) -> None:
                         image,
                         is_bar=is_bar,
                         is_pie=is_pie,
+                        series=series,
                     )
                     images.append(image)
 
@@ -955,7 +1172,11 @@ async def send_daily_report(context: ContextTypes.DEFAULT_TYPE) -> None:
             pdf = FPDF()
             pdf.add_page()
             pdf.set_font("Helvetica", "B", 20)
-            pdf.cell(190, 20, "Cloudflare Report", align="C")
+            pdf.cell(190, 20, "Cloudflare Report", align="C", ln=1)
+            if summary_lines:
+                pdf.set_font("Helvetica", "", 12)
+                for line in summary_lines:
+                    pdf.cell(190, 10, line, align="C", ln=1)
             for image in images:
                 pdf.add_page()
                 pdf.image(str(image), x=10, y=20, w=190)
@@ -1036,10 +1257,11 @@ def check_monitor_state(settings: Settings) -> bool:
         LOGGER.error("Incident database could not be read (%s)", type(error).__name__)
         return False
 
-    if not 0 <= now - snapshot.checked_at <= SNAPSHOT_MAX_AGE_SECONDS:
+    max_age = getattr(settings, "snapshot_max_age_seconds", SNAPSHOT_MAX_AGE_SECONDS)
+    if not 0 <= now - snapshot.checked_at <= max_age:
         LOGGER.error("Website snapshot is stale or dated in the future")
         return False
-    if not 0 <= now - incidents.checked_at <= SNAPSHOT_MAX_AGE_SECONDS:
+    if not 0 <= now - incidents.checked_at <= max_age:
         LOGGER.error("Incident database checkpoint is stale or dated in the future")
         return False
 

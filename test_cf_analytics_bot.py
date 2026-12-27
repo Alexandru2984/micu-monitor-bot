@@ -275,6 +275,95 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("orderBy: [count_DESC]", err_session.calls[0][2]["json"]["query"])
 
+    def test_self_ips_and_snapshot_max_age_settings_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.credentials(directory)
+            env = {
+                "CF_BOT_SELF_IPS": "8.8.8.8, 1.1.1.1, 8.8.8.8",
+                "MONITOR_SNAPSHOT_MAX_AGE_SECONDS": "660",
+            }
+            with patch.dict(os.environ, env, clear=True):
+                settings = bot.Settings.load(path, require_root_owner=False)
+                self.assertEqual(settings.self_ips, ("8.8.8.8", "1.1.1.1"))
+                self.assertEqual(settings.snapshot_max_age_seconds, 660)
+
+            for bad_env in (
+                {"CF_BOT_SELF_IPS": "127.0.0.1"},
+                {"CF_BOT_SELF_IPS": "not-an-ip"},
+                {"MONITOR_SNAPSHOT_MAX_AGE_SECONDS": "10"},
+            ):
+                with self.subTest(bad_env=bad_env), patch.dict(os.environ, bad_env, clear=True):
+                    with self.assertRaises(bot.ConfigurationError):
+                        bot.Settings.load(path, require_root_owner=False)
+
+    def test_traffic_split_totals_and_scoped_grouped_metric(self):
+        settings = SimpleNamespace(
+            cloudflare_zone_id="d" * 32,
+            cloudflare_api_token="C" * 40,
+            self_ips=("198.51.100.10",),
+        )
+        split_payload = {
+            "data": {
+                "viewer": {
+                    "zones": [
+                        {
+                            "extHourly": [
+                                {"dimensions": {"datetimeHour": "2026-12-26T00:00:00Z"}, "count": 100},
+                                {"dimensions": {"datetimeHour": "2026-12-26T01:00:00Z"}, "count": 200},
+                            ],
+                            "selfHourly": [
+                                {"dimensions": {"datetimeHour": "2026-12-26T00:00:00Z"}, "count": 500},
+                            ],
+                        }
+                    ]
+                }
+            }
+        }
+        session = FakeSession(FakeResponse(200, [json.dumps(split_payload).encode()]))
+        client = bot.CloudflareClient(settings, session=session)
+        times, total, ext, own = client.traffic_split(24)
+        self.assertEqual(len(times), 2)
+        self.assertEqual(total, [600, 200])
+        self.assertEqual(ext, [100, 200])
+        self.assertEqual(own, [500, 0])
+        self.assertIn("clientIP_notin", session.calls[0][2]["json"]["query"])
+        self.assertIn("clientIP_in", session.calls[0][2]["json"]["query"])
+
+        totals_payload = {
+            "data": {"viewer": {"zones": [{"extTotal": [{"count": 400}], "selfTotal": [{"count": 900}]}]}}
+        }
+        t_session = FakeSession(FakeResponse(200, [json.dumps(totals_payload).encode()]))
+        t_client = bot.CloudflareClient(settings, session=t_session)
+        self.assertEqual(t_client.traffic_totals(24), (1300, 400, 900))
+
+        ext_payload = {
+            "data": {
+                "viewer": {
+                    "zones": [
+                        {"httpRequestsAdaptiveGroups": [{"dimensions": {"clientCountryName": "US"}, "count": 42}]}
+                    ]
+                }
+            }
+        }
+        g_session = FakeSession(FakeResponse(200, [json.dumps(ext_payload).encode()]))
+        g_client = bot.CloudflareClient(settings, session=g_session)
+        labels, counts = g_client.grouped_metric("clientCountryName", scope="external")
+        self.assertEqual(labels, ["US"])
+        self.assertEqual(counts, [42])
+        self.assertIn("clientIP_notin: $selfIps", g_session.calls[0][2]["json"]["query"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "multi.png"
+            bot.create_plot(
+                times,
+                total,
+                "Split",
+                "Requests",
+                out,
+                series=[("Total", total, "#00BFFF"), ("Extern", ext, "#32CD32"), ("Propriu", own, "#FFA500")],
+            )
+            self.assertTrue(out.is_file() and out.stat().st_size > 0)
+
 
 if __name__ == "__main__":
     unittest.main()
