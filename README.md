@@ -85,6 +85,22 @@ On the bot side, run the preflight as the same account and with the same environ
 .venv/bin/python cf_analytics_bot.py --check-monitor-state
 ```
 
+## Release staging
+
+Build the bot and cron-script payloads from the same checked-out revision:
+
+```bash
+python3 scripts/stage_release.py /path/to/new-release-staging
+```
+
+The destination must not exist. The command creates `bot/` and `scripts/`
+subdirectories, including the incident writer and snapshot parser in the
+standalone scripts payload. It copies only runtime source and example files,
+without local credentials, runtime data, tests or a virtual environment.
+Use these payloads for both release directories; install Python dependencies
+from the bot payload's requirements file in its own virtual environment.
+Staging does not activate a release or restart any service.
+
 ## Tests
 
 ```bash
