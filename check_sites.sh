@@ -30,6 +30,7 @@ flock -n -E 75 9 || {
     fi
     exit "$result"
 }
+apply_monitor_jitter
 probe_sites
 
 exit_status=0

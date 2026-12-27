@@ -47,6 +47,28 @@ load_monitor() {
 
     TOR_PROXY=${MONITOR_TOR_PROXY:-127.0.0.1:9050}
     STATE_DIR=${MONITOR_STATE_DIR:-"$SCRIPT_DIR/.runtime/site-monitor"}
+    SNAPSHOT_MAX_AGE_SECONDS=${MONITOR_SNAPSHOT_MAX_AGE_SECONDS:-180}
+    if [[ ! "$SNAPSHOT_MAX_AGE_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]]; then
+        SNAPSHOT_MAX_AGE_SECONDS=180
+    fi
+    JITTER_SECONDS=${MONITOR_JITTER_SECONDS:-0}
+    if [[ ! "$JITTER_SECONDS" =~ ^[0-9]{1,3}$ ]]; then
+        JITTER_SECONDS=0
+    fi
+    BATCH_DELAY_MS=${MONITOR_BATCH_DELAY_MS:-0}
+    if [[ ! "$BATCH_DELAY_MS" =~ ^[0-9]{1,4}$ ]]; then
+        BATCH_DELAY_MS=0
+    fi
+}
+
+apply_monitor_jitter() {
+    local delay
+    if (( JITTER_SECONDS > 0 )); then
+        delay=$(( RANDOM % (JITTER_SECONDS + 1) ))
+        if (( delay > 0 )); then
+            sleep "$delay"
+        fi
+    fi
 }
 
 is_onion() {
@@ -74,14 +96,18 @@ probe_site() {
 }
 
 probe_sites() {
-    local index
+    local index batch_size=8 delay_ms
     STATUSES=()
     WORK_DIR=$(mktemp -d)
     trap 'rm -rf -- "$WORK_DIR"' EXIT
     for index in "${!SITES[@]}"; do
         probe_site "${SITES[index]}" > "$WORK_DIR/$index" &
-        if (( (index + 1) % 12 == 0 )); then
+        if (( (index + 1) % batch_size == 0 )); then
             wait
+            if (( BATCH_DELAY_MS > 0 && index + 1 < ${#SITES[@]} )); then
+                delay_ms=$(( (RANDOM % BATCH_DELAY_MS) + 50 ))
+                sleep "$(printf '%d.%03d' $(( delay_ms / 1000 )) $(( delay_ms % 1000 )))"
+            fi
         fi
     done
     wait
@@ -116,7 +142,7 @@ read_fresh_snapshot() {
     local now=$1 version timestamp index status site trailing
     IFS=$'\t' read -r version timestamp || return 1
     [[ "$version" == v1 && "$timestamp" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
-    (( now >= timestamp && now - timestamp <= 180 )) || return 1
+    (( now >= timestamp && now - timestamp <= SNAPSHOT_MAX_AGE_SECONDS )) || return 1
 
     STATUSES=()
     for index in "${!SITES[@]}"; do

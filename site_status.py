@@ -107,6 +107,7 @@ def site_status_row(result: SiteResult, checked_at: int, active_since: Mapping[s
 def format_site_status(
     snapshot: SiteSnapshot, *, now: float, active_since: Mapping[str, int] | None = None,
     hostname: str = "", problems_only: bool = False,
+    max_age_seconds: int = SNAPSHOT_MAX_AGE_SECONDS,
 ) -> str:
     results = snapshot.results
     heading = "🌐 Site-uri monitorizate"
@@ -130,7 +131,7 @@ def format_site_status(
         f"✅ {healthy} OK · ❌ Erori HTTP {errors} · ⚠️ {no_response} fără răspuns",
         f"Ultima verificare la {checked_at:%d.%m.%Y %H:%M %Z}",
     ]
-    if not 0 <= now - snapshot.checked_at <= SNAPSHOT_MAX_AGE_SECONDS:
+    if not 0 <= now - snapshot.checked_at <= max_age_seconds:
         lines.append("⚠️ Datele nu sunt recente.")
     if not results and empty_message:
         lines.append(empty_message)
