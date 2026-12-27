@@ -220,6 +220,61 @@ class SecurityTests(unittest.TestCase):
         self.assertNotIn(bearer_token, rendered)
         self.assertIn("REDACTED", rendered)
 
+    def test_cloudflare_adaptive_queries_order_by_count_desc_and_aggregate(self):
+        payload = {
+            "data": {
+                "viewer": {
+                    "zones": [
+                        {
+                            "httpRequestsAdaptiveGroups": [
+                                {"dimensions": {"clientRequestPath": "/a"}, "count": 50},
+                                {"dimensions": {"clientRequestPath": "/b\n"}, "count": 30},
+                                {"dimensions": {"clientRequestPath": "/b"}, "count": 40},
+                                {"dimensions": {"clientRequestPath": "/c"}, "count": 10},
+                            ]
+                        }
+                    ]
+                }
+            }
+        }
+        session = FakeSession(FakeResponse(200, [json.dumps(payload).encode()]))
+        settings = SimpleNamespace(
+            cloudflare_zone_id="d" * 32,
+            cloudflare_api_token="C" * 40,
+        )
+        client = bot.CloudflareClient(settings, session=session)
+        labels, counts = client.grouped_metric("clientRequestPath", 24, limit=2)
+        self.assertEqual(labels, ["/b", "/a"])
+        self.assertEqual(counts, [70, 50])
+        sent_query = session.calls[0][2]["json"]["query"]
+        self.assertIn("orderBy: [count_DESC]", sent_query)
+
+        err_payload = {
+            "data": {
+                "viewer": {
+                    "zones": [
+                        {
+                            "httpRequestsAdaptiveGroups": [
+                                {
+                                    "dimensions": {
+                                        "edgeResponseStatus": 502,
+                                        "clientRequestPath": "/api",
+                                        "clientRequestHTTPHost": "example.com",
+                                    },
+                                    "count": 4,
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }
+        err_session = FakeSession(FakeResponse(200, [json.dumps(err_payload).encode()]))
+        err_client = bot.CloudflareClient(settings, session=err_session)
+        errors = err_client.recent_server_errors()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("orderBy: [count_DESC]", err_session.calls[0][2]["json"]["query"])
+
 
 if __name__ == "__main__":
     unittest.main()

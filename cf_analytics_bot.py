@@ -347,6 +347,7 @@ class CloudflareClient:
         query ($zoneTag: string, $since: Time, $until: Time) {{
           viewer {{ zones(filter: {{zoneTag: $zoneTag}}) {{
             httpRequestsAdaptiveGroups(limit: 1000,
+              orderBy: [count_DESC],
               filter: {{datetime_geq: $since, datetime_lt: $until}}) {{
               dimensions {{ {dimension} }}
               count
@@ -389,6 +390,7 @@ class CloudflareClient:
         query ($zoneTag: string, $since: Time, $until: Time) {
           viewer { zones(filter: {zoneTag: $zoneTag}) {
             httpRequestsAdaptiveGroups(limit: 5,
+              orderBy: [count_DESC],
               filter: {datetime_geq: $since, datetime_lt: $until,
                        edgeResponseStatus_geq: 500}) {
               dimensions { edgeResponseStatus clientRequestPath clientRequestHTTPHost }
